@@ -106,6 +106,10 @@ impl Drawing {
         Err("Drawing JSON block not found".into())
     }
 
+    pub(crate) fn payload_range(&self) -> Option<Range<usize>> {
+        self.payload.clone()
+    }
+
     /// Keep unknown JSON properties and all Markdown outside the drawing block.
     pub fn serialize(&self) -> Result<String, String> {
         let json = serde_json::to_string_pretty(&self.data).map_err(|e| e.to_string())?;

@@ -1,9 +1,9 @@
 pub use rustidian_core;
 pub use rustidian_core::{
-    assets, autosave, bookmarks, callouts, commands, dataview, editor, elsewhere, explorer_order,
-    folding, frecency, graph, graph_layout, highlight, home_note, html_import, html_layout,
-    inline_style, math, metadata, navigation, note_aids, operations, paths, phase_log, query,
-    recovery, recovery_capture, search, snapshot, structure, tab, tables, url_scheme, vault,
+    assets, autosave, bookmarks, callouts, commands, crdt, dataview, editor, elsewhere,
+    explorer_order, folding, frecency, graph, graph_layout, highlight, home_note, html_import,
+    html_layout, inline_style, math, metadata, navigation, note_aids, operations, paths, phase_log,
+    query, recovery, recovery_capture, search, snapshot, structure, tab, tables, url_scheme, vault,
     vaults, watcher, workspaces,
 };
 pub use rustidian_protocol;

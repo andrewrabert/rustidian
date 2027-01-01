@@ -12,6 +12,7 @@ pub mod autosave;
 pub mod bookmarks;
 pub mod callouts;
 pub mod commands;
+pub mod crdt;
 pub mod dataview;
 pub mod editor;
 pub mod elsewhere;
