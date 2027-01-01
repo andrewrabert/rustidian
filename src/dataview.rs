@@ -6,9 +6,9 @@
 //! comparison/logical operators and `date(today)` / `dur(...)` arithmetic, and
 //! `SORT` on one or more keys with `ASC` / `DESC`. Everything else returns an
 //! explicit unsupported notice instead of panicking or showing raw source.
+use crate::metadata::{Mapping, Value as Yaml};
 use crate::vault::{Note, Vault};
 use chrono::{Datelike, NaiveDate};
-use serde_yaml_ng::{Mapping, Value as Yaml};
 use std::cmp::Ordering;
 use std::path::Path;
 
@@ -928,12 +928,12 @@ impl Context<'_> {
 }
 
 fn lookup_property<'a>(properties: &'a Mapping, name: &str) -> Option<&'a Yaml> {
-    if let Some(value) = properties.get(Yaml::String(name.to_owned())) {
+    if let Some(value) = properties.get(name) {
         return Some(value);
     }
-    properties.iter().find_map(|(key, value)| {
-        matches!(key, Yaml::String(key) if key.eq_ignore_ascii_case(name)).then_some(value)
-    })
+    properties
+        .iter()
+        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
 }
 
 fn from_yaml(value: &Yaml) -> Value {
@@ -942,7 +942,7 @@ fn from_yaml(value: &Yaml) -> Value {
         Yaml::Bool(value) => Value::Bool(*value),
         Yaml::Number(number) => number.as_f64().map_or(Value::Null, Value::Number),
         Yaml::String(text) => Value::Text(text.clone()),
-        Yaml::Sequence(items) => Value::List(items.iter().map(from_yaml).collect()),
+        Yaml::Array(items) => Value::List(items.iter().map(from_yaml).collect()),
         _ => Value::Null,
     }
 }

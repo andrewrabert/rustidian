@@ -7631,17 +7631,15 @@ impl NotesApp {
             };
             let result =
                 rustidian::metadata::frontmatter(&tab.document.text).and_then(|existing| {
-                    if existing.is_some_and(|properties| {
-                        properties
-                            .values
-                            .contains_key(serde_yaml_ng::Value::String(input.clone()))
-                    }) {
+                    if existing
+                        .is_some_and(|properties| properties.values.contains_key(input.as_str()))
+                    {
                         return Err("This property already exists.".into());
                     }
                     let value = if matches!(input.as_str(), "aliases" | "tags" | "cssclasses") {
-                        serde_yaml_ng::Value::Sequence(Vec::new())
+                        rustidian::metadata::Value::Array(Vec::new())
                     } else {
-                        serde_yaml_ng::Value::String(String::new())
+                        rustidian::metadata::Value::String(String::new())
                     };
                     rustidian::metadata::set_property(&mut tab.document.text, &input, value)
                 });

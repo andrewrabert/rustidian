@@ -1,6 +1,8 @@
 use eframe::egui::{self, FontId, RichText, TextEdit};
-use rustidian::{metadata, tab::Tab};
-use serde_yaml_ng::Value;
+use rustidian::{
+    metadata::{self, Value},
+    tab::Tab,
+};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -53,9 +55,9 @@ struct Field {
 impl Field {
     fn new(name: String, value: &Value) -> Self {
         let is_string_list = value
-            .as_sequence()
+            .as_array()
             .is_some_and(|values| values.iter().all(|value| value.as_str().is_some()));
-        let kind = if value.is_bool() {
+        let kind = if value.is_boolean() {
             Kind::Checkbox
         } else if value.is_number() {
             Kind::Number
@@ -76,13 +78,13 @@ impl Field {
                 if value.is_null() {
                     String::new()
                 } else {
-                    serde_yaml_ng::to_string(value)
+                    metadata::to_yaml_string(value)
                         .unwrap_or_default()
                         .trim()
                         .to_owned()
                 }
             }),
-            items: if let Some(values) = value.as_sequence() {
+            items: if let Some(values) = value.as_array() {
                 values
                     .iter()
                     .filter_map(Value::as_str)
@@ -106,10 +108,10 @@ impl Field {
         match self.kind {
             Kind::Text => Ok(Value::String(self.text.clone())),
             Kind::Checkbox => Ok(Value::Bool(self.checked)),
-            Kind::List => Ok(Value::Sequence(
+            Kind::List => Ok(Value::Array(
                 self.items.iter().cloned().map(Value::String).collect(),
             )),
-            Kind::Number => match serde_yaml_ng::from_str(&self.text) {
+            Kind::Number => match metadata::parse_yaml_value(&self.text) {
                 Ok(value @ Value::Number(_)) => Ok(value),
                 _ => Err(format!("{} needs a number.", self.name)),
             },
@@ -185,9 +187,7 @@ impl Properties {
             self.fields = parsed
                 .values
                 .iter()
-                .filter_map(|(name, value)| {
-                    name.as_str().map(|name| Field::new(name.into(), value))
-                })
+                .map(|(name, value)| Field::new(name.clone(), value))
                 .collect();
         }
         let open_id = ui.scope_id().with(("properties-open", &tab.document.path));
@@ -982,8 +982,8 @@ mod tests {
             .unwrap()
             .expect("frontmatter remains");
         assert_eq!(
-            parsed.values[Value::String("goals".into())],
-            Value::Sequence(vec![Value::String("[[Renamed Note]]".into())])
+            parsed.values["goals"],
+            Value::Array(vec![Value::String("[[Renamed Note]]".into())])
         );
         assert!(tab.document.text.ends_with("\n\nBody\n"));
 
@@ -1027,9 +1027,6 @@ mod tests {
         let parsed = metadata::frontmatter(&tab.document.text)
             .unwrap()
             .expect("frontmatter remains");
-        assert_eq!(
-            parsed.values[Value::String("status".into())].as_str(),
-            Some("published")
-        );
+        assert_eq!(parsed.values["status"].as_str(), Some("published"));
     }
 }

@@ -1,7 +1,23 @@
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use regex::Regex;
-use serde_yaml_ng::{Mapping, Value};
 use std::{collections::HashSet, ops::Range, sync::OnceLock};
+
+pub use serde_json::Value;
+pub type Mapping = serde_json::Map<String, Value>;
+
+fn yaml_options() -> serde_saphyr::Options {
+    let mut options = serde_saphyr::Options::default();
+    options.strict_booleans = true;
+    options
+}
+
+pub fn parse_yaml_value(yaml: &str) -> Result<Value, String> {
+    serde_saphyr::from_str_with_options(yaml, yaml_options()).map_err(|error| error.to_string())
+}
+
+pub fn to_yaml_string(value: &Value) -> Result<String, String> {
+    serde_saphyr::to_string(value).map_err(|error| error.to_string())
+}
 
 pub struct Frontmatter {
     pub range: Range<usize>,
@@ -26,12 +42,10 @@ pub fn frontmatter(text: &str) -> Result<Option<Frontmatter>, String> {
     for line in lines {
         if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
             let yaml = &text[first_end..offset];
-            let mut options = serde_saphyr::Options::default();
-            options.strict_booleans = true;
-            let value: Value = serde_saphyr::from_str_with_options(yaml, options)
+            let value: Value = serde_saphyr::from_str_with_options(yaml, yaml_options())
                 .map_err(|error| format!("Invalid YAML properties: {error}"))?;
             let values = match value {
-                Value::Mapping(values) => values,
+                Value::Object(values) => values,
                 Value::Null => Mapping::new(),
                 _ => return Err("Properties must be a YAML mapping.".into()),
             };
@@ -86,7 +100,8 @@ fn property_range(yaml: &str, name: &str) -> Option<Range<usize>> {
             (rest.is_empty() || rest.starts_with(char::is_whitespace))
                 && (key == name
                     || (key.starts_with(['\'', '"'])
-                        && serde_yaml_ng::from_str::<String>(key).is_ok_and(|s| s == name)))
+                        && serde_saphyr::from_str_with_options::<String>(key, yaml_options())
+                            .is_ok_and(|s| s == name)))
         });
         if matches {
             found = Some(start..offset);
@@ -101,7 +116,7 @@ fn inline_comment(line: &str) -> Option<&str> {
     line.match_indices('#').find_map(|(i, _)| {
         let prefix = &line[..i];
         (prefix.ends_with(char::is_whitespace)
-            && serde_yaml_ng::from_str::<Mapping>(prefix).is_ok())
+            && serde_saphyr::from_str_with_options::<Mapping>(prefix, yaml_options()).is_ok())
         .then(|| &line[prefix.trim_end().len()..])
     })
 }
@@ -118,7 +133,7 @@ fn edit_property(text: &mut String, name: &str, value: Option<Value>) -> Result<
     };
     let (end, mut expected) =
         frontmatter(text)?.map_or((0, Mapping::new()), |fm| (fm.range.end, fm.values));
-    let key = Value::String(name.into());
+    let key = name.to_owned();
     let old = expected.get(&key);
     if old == value.as_ref() {
         return Ok(());
@@ -144,13 +159,16 @@ fn edit_property(text: &mut String, name: &str, value: Option<Value>) -> Result<
     if let Some(value) = value {
         let mut entry = Mapping::new();
         entry.insert(key, value);
-        replacement = serde_yaml_ng::to_string(&entry).map_err(|error| error.to_string())?;
+        replacement = serde_saphyr::to_string(&entry).map_err(|error| error.to_string())?;
+        if !replacement.ends_with('\n') {
+            replacement.push('\n');
+        }
         if let Some(comment) = comment {
             replacement.insert_str(replacement.find('\n').unwrap_or(replacement.len()), comment);
         }
         expected.extend(entry);
     } else {
-        expected.remove(&key);
+        expected.shift_remove(&key);
         if let Some(comment) = comment {
             replacement = format!("{}\n", comment.trim_start());
         }
@@ -172,7 +190,7 @@ fn edit_property(text: &mut String, name: &str, value: Option<Value>) -> Result<
 pub(crate) fn strings(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::String(value)) => vec![value.clone()],
-        Some(Value::Sequence(values)) => values
+        Some(Value::Array(values)) => values
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_owned)
@@ -186,8 +204,8 @@ pub fn analyze(text: &str) -> Metadata {
     let mut metadata = Metadata::default();
     let mut body = text;
     if let Some(properties) = &properties {
-        metadata.aliases = strings(properties.values.get(Value::String("aliases".into())));
-        metadata.tags = strings(properties.values.get(Value::String("tags".into())))
+        metadata.aliases = strings(properties.values.get("aliases"));
+        metadata.tags = strings(properties.values.get("tags"))
             .into_iter()
             .map(|tag| tag.trim_start_matches('#').to_owned())
             .collect();

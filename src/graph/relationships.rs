@@ -1,10 +1,9 @@
 use super::{Edge, Key, Kind, Node};
 use crate::{
-    metadata,
+    metadata::{self, Value},
     vault::{Note, Vault, is_ignored_path, is_markdown},
 };
 use serde::{Deserialize, Serialize};
-use serde_yaml_ng::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
@@ -156,9 +155,6 @@ impl<'a> Index<'a> {
 
     pub(super) fn add(&mut self, note: &Note, properties: metadata::Frontmatter) {
         for (property, value) in properties.values {
-            let Some(property) = property.as_str() else {
-                continue;
-            };
             let property = property.to_ascii_lowercase();
             if !matches!(property.as_str(), "author" | "authors" | "type") {
                 continue;
@@ -296,11 +292,11 @@ impl<'a> Index<'a> {
 
 fn property_values(value: &Value) -> Vec<String> {
     // An unquoted Obsidian wikilink is parsed as a nested one-item YAML list.
-    if let Value::Sequence(values) = value {
+    if let Value::Array(values) = value {
         return values
             .iter()
             .flat_map(|value| {
-                if let Value::Sequence(inner) = value
+                if let Value::Array(inner) = value
                     && let [Value::String(target)] = inner.as_slice()
                 {
                     vec![format!("[[{target}]]")]

@@ -1,5 +1,4 @@
-use rustidian::metadata::{analyze, frontmatter, remove_property, set_property};
-use serde_yaml_ng::Value;
+use rustidian::metadata::{Value, analyze, frontmatter, remove_property, set_property};
 
 #[test]
 fn properties_round_trip_without_touching_body_or_losing_types() {
@@ -9,14 +8,8 @@ fn properties_round_trip_without_touching_body_or_losing_types() {
     set_property(&mut text, "title", Value::String("Persian فارسی".into())).unwrap();
     assert!(text.ends_with(&body));
     let properties = frontmatter(&text).unwrap().unwrap();
-    assert_eq!(
-        properties.values[Value::String("done".into())],
-        Value::Bool(true)
-    );
-    assert_eq!(
-        properties.values[Value::String("count".into())].as_i64(),
-        Some(42)
-    );
+    assert_eq!(properties.values["done"], Value::Bool(true));
+    assert_eq!(properties.values["count"].as_i64(), Some(42));
     remove_property(&mut text, "title").unwrap();
     assert!(text.ends_with(&body));
     let metadata = analyze(&text);
@@ -44,7 +37,7 @@ fn malformed_frontmatter_is_reported_and_never_rewritten() {
     set_property(
         &mut plain,
         "aliases",
-        Value::Sequence(vec![Value::String("Alias".into())]),
+        Value::Array(vec![Value::String("Alias".into())]),
     )
     .unwrap();
     assert!(plain.ends_with("# Plain\nBody\n"));
@@ -54,26 +47,11 @@ fn malformed_frontmatter_is_reported_and_never_rewritten() {
 fn common_yaml_scalars_keep_text_booleans_numbers_and_dates_distinct() {
     let text = "---\nyes_word: yes\non_word: on\nflag: true\nleading_zero: 0123\ndate: 2026-10-20\n---\nBody\n";
     let properties = frontmatter(text).unwrap().unwrap();
-    assert_eq!(
-        properties.values[Value::String("yes_word".into())].as_str(),
-        Some("yes")
-    );
-    assert_eq!(
-        properties.values[Value::String("on_word".into())].as_str(),
-        Some("on")
-    );
-    assert_eq!(
-        properties.values[Value::String("flag".into())].as_bool(),
-        Some(true)
-    );
-    assert_eq!(
-        properties.values[Value::String("leading_zero".into())].as_f64(),
-        Some(123.0)
-    );
-    assert_eq!(
-        properties.values[Value::String("date".into())].as_str(),
-        Some("2026-10-20")
-    );
+    assert_eq!(properties.values["yes_word"].as_str(), Some("yes"));
+    assert_eq!(properties.values["on_word"].as_str(), Some("on"));
+    assert_eq!(properties.values["flag"].as_bool(), Some(true));
+    assert_eq!(properties.values["leading_zero"].as_f64(), Some(123.0));
+    assert_eq!(properties.values["date"].as_str(), Some("2026-10-20"));
 }
 
 #[test]
@@ -103,7 +81,7 @@ fn multiline_edits_keep_nested_names_quoted_hashes_and_adjacent_comments_distinc
     set_property(&mut text, "status", Value::String("new".into())).unwrap();
     assert_eq!(text, format!("{before}status: new  # note\n{after}"));
     let mut text = format!("{before}tags:\n- old\n- item\n{after}");
-    set_property(&mut text, "tags", Value::Sequence(vec![Value::from("new")])).unwrap();
+    set_property(&mut text, "tags", Value::Array(vec![Value::from("new")])).unwrap();
     assert_eq!(analyze(&text).tags, ["new"]);
     remove_property(&mut text, "tags").unwrap();
     assert_eq!(text, format!("{before}{after}"));
@@ -122,4 +100,53 @@ fn ambiguous_edits_leave_the_original_header_intact() {
     let mut plain = "# Heading\r\nBody\r\n".to_owned();
     set_property(&mut plain, "done", Value::Bool(true)).unwrap();
     assert_eq!(plain, "---\r\ndone: true\r\n---\r\n# Heading\r\nBody\r\n");
+}
+
+#[test]
+fn saphyr_round_trips_empty_quoted_numeric_block_and_ordered_properties() {
+    let mut text = "---\nz: 1\na: 2\nsummary: |-  # block note\n  first\n  second\n123: numeric-key\n---\nBody\n".to_owned();
+
+    let properties = frontmatter(&text).unwrap().unwrap();
+    let keys: Vec<_> = properties.values.keys().map(String::as_str).collect();
+    assert_eq!(keys, vec!["z", "a", "summary", "123"]);
+
+    set_property(&mut text, "summary", Value::String("short".into())).unwrap();
+    assert!(text.contains("summary: short  # block note\n"));
+
+    set_property(&mut text, "empty_text", Value::String(String::new())).unwrap();
+    set_property(&mut text, "tags", Value::Array(Vec::new())).unwrap();
+    set_property(&mut text, "neg", Value::from(-42)).unwrap();
+    set_property(&mut text, "ratio", Value::from(3.5)).unwrap();
+    set_property(&mut text, "literal_bool", Value::String("true".into())).unwrap();
+    set_property(&mut text, "literal_yes", Value::String("yes".into())).unwrap();
+    set_property(&mut text, "literal_null", Value::String("null".into())).unwrap();
+    set_property(&mut text, "link", Value::String("[[Target Note]]".into())).unwrap();
+    set_property(&mut text, "my: key", Value::String("val".into())).unwrap();
+
+    let parsed = frontmatter(&text).unwrap().unwrap();
+    assert_eq!(parsed.values["empty_text"], Value::String(String::new()));
+    assert_eq!(parsed.values["tags"], Value::Array(Vec::new()));
+    assert_eq!(parsed.values["neg"].as_i64(), Some(-42));
+    assert_eq!(parsed.values["ratio"].as_f64(), Some(3.5));
+    assert_eq!(parsed.values["literal_bool"].as_str(), Some("true"));
+    assert_eq!(parsed.values["literal_yes"].as_str(), Some("yes"));
+    assert_eq!(parsed.values["literal_null"].as_str(), Some("null"));
+    assert_eq!(parsed.values["link"].as_str(), Some("[[Target Note]]"));
+    assert_eq!(parsed.values["my: key"].as_str(), Some("val"));
+    assert_eq!(parsed.values["123"].as_str(), Some("numeric-key"));
+
+    set_property(&mut text, "my: key", Value::String("updated".into())).unwrap();
+    assert_eq!(
+        frontmatter(&text).unwrap().unwrap().values["my: key"].as_str(),
+        Some("updated")
+    );
+    remove_property(&mut text, "my: key").unwrap();
+    assert!(
+        !frontmatter(&text)
+            .unwrap()
+            .unwrap()
+            .values
+            .contains_key("my: key")
+    );
+    assert!(text.ends_with("Body\n"));
 }

@@ -1,6 +1,6 @@
+use crate::metadata::Value;
 use crate::vault::Note;
 use regex::{Regex, RegexBuilder};
-use serde_yaml_ng::Value;
 
 enum Expression {
     And(Vec<Self>),
@@ -479,8 +479,7 @@ impl Term {
                 .flatten()
                 .is_some_and(|properties| {
                     properties.values.iter().any(|(name, value)| {
-                        name.as_str()
-                            .is_some_and(|name| name.eq_ignore_ascii_case(key))
+                        name.eq_ignore_ascii_case(key)
                             && expected
                                 .as_ref()
                                 .is_none_or(|expected| property_matches(value, expected))
@@ -508,10 +507,10 @@ fn property_matches(value: &Value, expected: &str) -> bool {
         }
     }
     match value {
-        Value::Sequence(values) => values.iter().any(|value| property_matches(value, expected)),
+        Value::Array(values) => values.iter().any(|value| property_matches(value, expected)),
         Value::String(value) => value.to_lowercase() == expected.to_lowercase(),
         Value::Null => expected.is_empty(),
-        _ => serde_yaml_ng::to_string(value)
+        _ => crate::metadata::to_yaml_string(value)
             .is_ok_and(|value| value.trim().eq_ignore_ascii_case(expected)),
     }
 }
