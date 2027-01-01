@@ -2,8 +2,8 @@
 
 use crate::{
     auth::AuthService, collab::CollabManager, config::ServerConfig, error::ServerError,
-    events::EventBroker, locks::LockManager, presence::PresenceManager, store::ServerStore,
-    vault_engine::VaultRegistry,
+    events::EventBroker, locks::LockManager, mcp::session::McpSessionManager,
+    presence::PresenceManager, store::ServerStore, vault_engine::VaultRegistry,
 };
 use std::{sync::Arc, time::Instant};
 use tokio::sync::broadcast;
@@ -18,6 +18,7 @@ pub struct AppState {
     pub collab: Arc<CollabManager>,
     pub locks: Arc<LockManager>,
     pub presence: Arc<PresenceManager>,
+    pub mcp_sessions: Arc<McpSessionManager>,
     pub shutdown_tx: broadcast::Sender<()>,
     pub started_at: Instant,
 }
@@ -59,6 +60,7 @@ impl AppState {
         }));
 
         let (shutdown_tx, _) = broadcast::channel(16);
+        let mcp_sessions = Arc::new(McpSessionManager::new());
 
         Ok(Arc::new(Self {
             config,
@@ -69,6 +71,7 @@ impl AppState {
             collab,
             locks,
             presence,
+            mcp_sessions,
             shutdown_tx,
             started_at: Instant::now(),
         }))
@@ -114,6 +117,11 @@ impl AppState {
     #[must_use]
     pub fn presence(&self) -> &Arc<PresenceManager> {
         &self.presence
+    }
+
+    #[must_use]
+    pub fn mcp_sessions(&self) -> &Arc<McpSessionManager> {
+        &self.mcp_sessions
     }
 
     #[must_use]

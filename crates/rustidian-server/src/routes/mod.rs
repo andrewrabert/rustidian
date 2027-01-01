@@ -26,8 +26,14 @@ use axum::{
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-/// Builds the complete `rustidian-server` Axum router (without `/mcp`).
+/// Builds the complete `rustidian-server` Axum router including `/v1/*`, OAuth/Discovery, and `/mcp`.
 pub fn build_router(state: Arc<AppState>) -> Router {
+    build_router_with_mcp(state, Some(crate::mcp::http::router()))
+}
+
+/// Builds the internal `/v1/*` + Discovery/OAuth Axum router without `/mcp`
+/// (used by `mcp::dispatch` for zero-duplication internal tool/resource execution).
+pub fn build_v1_router(state: Arc<AppState>) -> Router {
     build_router_with_mcp(state, None)
 }
 

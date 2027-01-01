@@ -144,13 +144,6 @@ fn default_state_dir() -> PathBuf {
 async fn main() {
     let cli = Cli::parse();
 
-    if cli.stdio {
-        eprintln!(
-            "rustidian-server --stdio MCP stdio transport hook is reserved for Stage 4b (mcp::stdio)."
-        );
-        std::process::exit(2);
-    }
-
     let args = match cli.command {
         Some(Command::Serve(s)) => s,
         None => cli.serve,
@@ -165,6 +158,21 @@ async fn main() {
                 std::process::exit(2);
             }
         }
+    }
+
+    if cli.stdio {
+        let state_dir = args.state_dir.unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("rustidian-mcp-stdio-{}", std::process::id()))
+        });
+        let mut config = ServerConfig::loopback(state_dir);
+        config.vaults_root = args.vaults_root;
+        config.initial_vaults = initial_vaults;
+        config.auth_mode = AuthMode::None;
+        if let Err(err) = rustidian_server::mcp::stdio::run(config).await {
+            eprintln!("rustidian-server --stdio error: {err}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     let bootstrap_owner = match args.bootstrap_owner.as_deref() {

@@ -197,6 +197,7 @@ pub struct AuthService {
     kid: String,
     revocation_tx: broadcast::Sender<AuthRevocationEvent>,
     ws_tickets: RwLock<HashMap<String, WsTicket>>,
+    mcp_dispatch_tickets: RwLock<HashMap<String, AuthContext>>,
     csrf_tokens: RwLock<HashMap<String, chrono::DateTime<Utc>>>,
     external_jwks_cache: RwLock<Option<(JwksDocument, chrono::DateTime<Utc>)>>,
 }
@@ -224,6 +225,7 @@ impl AuthService {
             kid: persisted.kid,
             revocation_tx,
             ws_tickets: RwLock::new(HashMap::new()),
+            mcp_dispatch_tickets: RwLock::new(HashMap::new()),
             csrf_tokens: RwLock::new(HashMap::new()),
             external_jwks_cache: RwLock::new(None),
         };
@@ -492,6 +494,31 @@ impl AuthService {
         map.remove(ticket).map(|t| t.ctx)
     }
 
+    /// Issues a single-use process-private internal dispatch ticket for forwarding an already
+    /// authenticated MCP `AuthContext` (whose OAuth JWT carries `aud = <base>/mcp`) into the
+    /// internal `/v1/*` Axum router without weakening external `aud` validation.
+    pub fn issue_mcp_dispatch_ticket(&self, ctx: AuthContext) -> String {
+        let mut raw = [0u8; 32];
+        fill_csprng(&mut raw);
+        let token = format!(
+            "rstd_mcp_internal_{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
+        );
+        self.mcp_dispatch_tickets
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(token.clone(), ctx);
+        token
+    }
+
+    /// Revokes an unused internal MCP dispatch ticket (called by RAII drop guard on `/v1/health` etc.).
+    pub fn revoke_mcp_dispatch_ticket(&self, token: &str) {
+        self.mcp_dispatch_tickets
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(token);
+    }
+
     /// Builds a RFC 9728 `WWW-Authenticate` header for `401` or `403 insufficient_scope`.
     #[must_use]
     pub fn www_authenticate_header(
@@ -576,6 +603,26 @@ impl AuthService {
                         &[],
                     ))
             })?;
+
+        if token.starts_with("rstd_mcp_internal_") {
+            if let Some(ctx) = self
+                .mcp_dispatch_tickets
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(token)
+            {
+                return Ok(ctx);
+            }
+            return Err(
+                ApiError::unauthorized("Invalid or expired internal dispatch token.")
+                    .with_www_authenticate(self.www_authenticate_header(
+                        resource,
+                        Some("invalid_token"),
+                        Some("Invalid or expired internal dispatch token"),
+                        &[],
+                    )),
+            );
+        }
 
         if token.starts_with("rstd_pat_") {
             self.verify_pat(token, resource, ip_address, user_agent)

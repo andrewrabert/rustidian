@@ -44,15 +44,25 @@ pub struct VaultEventSubscription {
 pub struct EventBroker {
     replay_capacity: usize,
     channels: RwLock<HashMap<VaultId, std::sync::Arc<VaultEventChannel>>>,
+    all_tx: broadcast::Sender<EventEnvelope>,
 }
 
 impl EventBroker {
     #[must_use]
     pub fn new(replay_capacity: usize) -> Self {
+        let cap = replay_capacity.max(64);
+        let (all_tx, _) = broadcast::channel(cap.max(1024));
         Self {
-            replay_capacity: replay_capacity.max(64),
+            replay_capacity: cap,
             channels: RwLock::new(HashMap::new()),
+            all_tx,
         }
+    }
+
+    /// Subscribes to all published events across every vault (used by MCP notification fan-out).
+    #[must_use]
+    pub fn subscribe_all(&self) -> broadcast::Receiver<EventEnvelope> {
+        self.all_tx.subscribe()
     }
 
     fn channel_for(&self, vault_id: &VaultId) -> std::sync::Arc<VaultEventChannel> {
@@ -100,6 +110,7 @@ impl EventBroker {
             buf.push_back((id_num, envelope.clone()));
         }
         let _ = ch.tx.send(envelope.clone());
+        let _ = self.all_tx.send(envelope.clone());
         envelope
     }
 

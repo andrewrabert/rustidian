@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod events;
 pub mod locks;
+pub mod mcp;
 pub mod presence;
 pub mod routes;
 pub mod state;
@@ -64,7 +65,7 @@ impl Drop for TestServerHandle {
 ///
 /// Supports both loopback TCP (`listen_addr = 127.0.0.1:0`) and Unix domain socket (`unix_socket = Some(...)`).
 pub async fn spawn_test_server(config: ServerConfig) -> Result<TestServerHandle, ServerError> {
-    spawn_test_server_with_mcp(config, None).await
+    spawn_test_server_with_mcp(config, Some(crate::mcp::http::router())).await
 }
 
 /// Spawns a live test server with an optional Stage 4b MCP router mounted.
@@ -146,7 +147,7 @@ pub async fn spawn_test_server_with_mcp(
 /// Runs `rustidian-server` until `SIGINT` / `SIGTERM`, flushing all dirty collaborative rooms
 /// atomically before exit.
 pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
-    serve_with_mcp(config, None).await
+    serve_with_mcp(config, Some(crate::mcp::http::router())).await
 }
 
 /// Runs `rustidian-server` with an optional Stage 4b MCP sub-router mounted on `/mcp`.
