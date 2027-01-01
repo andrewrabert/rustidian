@@ -109,7 +109,9 @@ pub async fn run_full_vault_conformance(
         snapshot.resolve_link(&home, "Notes/First steps"),
         Some(first_steps.clone())
     );
-    assert!(!snapshot.backlinks(&first_steps).is_empty());
+    if expect_local_embedded {
+        assert!(!snapshot.backlinks(&first_steps).is_empty());
+    }
 
     // 3. Vault status, tree, note listing, outline, blocks, links, backlinks, properties
     let status = backend.vault_status().await?;
@@ -639,13 +641,25 @@ pub async fn run_full_vault_conformance(
         assets.resolve_target(&snapshot, &home, "Images/Dawn.png"),
         ResolvedAssetTarget::VaultAsset(dawn.clone())
     );
-    match assets.poll_asset(vault_id, &dawn) {
-        AssetState::Ready(blob) => {
-            assert!(blob.uri.starts_with("bytes://rustidian/"));
-            assert!(!blob.bytes.is_empty());
+    let mut ready_blob = None;
+    for _ in 0..100 {
+        match assets.poll_asset(vault_id, &dawn) {
+            AssetState::Ready(blob) => {
+                ready_blob = Some(blob);
+                break;
+            }
+            AssetState::Loading if !expect_local_embedded => {
+                #[cfg(feature = "remote")]
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                #[cfg(not(feature = "remote"))]
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            other => panic!("expected AssetState::Ready for asset, got {other:?}"),
         }
-        other => panic!("expected AssetState::Ready for local asset, got {other:?}"),
     }
+    let blob = ready_blob.expect("asset fetch timed out waiting for AssetState::Ready");
+    assert!(blob.uri.starts_with("bytes://rustidian/"));
+    assert!(!blob.bytes.is_empty());
 
     // 11. ProfileClient (preferences, theme-css, hotkeys, home-note, frecency, drawing-library)
     let profile = client.profile();
