@@ -1,5 +1,5 @@
 //! Native file dialogs and system file-manager actions.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 use std::{
     io::Read,
     process::{Command, Stdio},
@@ -30,12 +30,12 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_arch = "wasm32"))]
 pub fn reveal(_path: &Path) -> Result<(), String> {
-    Err("Opening the system file manager is not supported on Android yet.".into())
+    Err("Opening the system file manager is not supported on this platform.".into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 /// Select an item in its parent using the desktop file-manager interface.
 /// https://wiki.freedesktop.org/www/Specifications/file-manager-interface/
 pub fn reveal(path: &Path) -> Result<(), String> {
@@ -87,25 +87,33 @@ impl Picker {
     }
 
     pub fn start(&mut self, kind: Kind, initial: Option<&Path>, title: &str) -> Result<(), String> {
-        if self.active() {
-            return Err("A file browser is already open. Finish or cancel it first.".into());
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (kind, initial, title);
+            Err("The native file picker is not supported in the browser.".into())
         }
-        let initial = initial
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_owned);
-        let title = title.to_owned();
-        let (result_tx, result_rx) = mpsc::channel();
-        let (cancel_tx, cancel_rx) = async_channel::bounded(1);
-        std::thread::Builder::new()
-            .name("file-picker".into())
-            .spawn(move || {
-                let result = run_picker(kind, initial.as_deref(), &title, cancel_rx);
-                let _ = result_tx.send(result);
-            })
-            .map_err(|e| format!("Cannot open the file browser: {e}"))?;
-        self.kind = kind;
-        self.pending = Some((result_rx, cancel_tx));
-        Ok(())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.active() {
+                return Err("A file browser is already open. Finish or cancel it first.".into());
+            }
+            let initial = initial
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_owned);
+            let title = title.to_owned();
+            let (result_tx, result_rx) = mpsc::channel();
+            let (cancel_tx, cancel_rx) = async_channel::bounded(1);
+            std::thread::Builder::new()
+                .name("file-picker".into())
+                .spawn(move || {
+                    let result = run_picker(kind, initial.as_deref(), &title, cancel_rx);
+                    let _ = result_tx.send(result);
+                })
+                .map_err(|e| format!("Cannot open the file browser: {e}"))?;
+            self.kind = kind;
+            self.pending = Some((result_rx, cancel_tx));
+            Ok(())
+        }
     }
 
     /// None means still waiting; Ok(None) is an explicit user cancellation.
@@ -136,7 +144,7 @@ impl Drop for Picker {
 
 // Only a failure before a response warrants the legacy chooser. Cancellation and
 // response errors are final, so closing a portal dialog never opens another one.
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 enum PortalResult {
     Unavailable,
     Finished(PickResult),
@@ -181,7 +189,7 @@ fn run_picker(
     run_chooser(&mut command, &cancel)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 fn run_picker(
     kind: Kind,
     initial: Option<&Path>,
@@ -195,7 +203,7 @@ fn run_picker(
     choose_backend(result, || zenity(kind, initial, title, &cancel))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 fn choose_backend(portal: PortalResult, fallback: impl FnOnce() -> PickResult) -> PickResult {
     match portal {
         PortalResult::Unavailable => fallback(),
@@ -268,7 +276,7 @@ fn file_uri_to_path(uri: &str) -> Result<PathBuf, String> {
         .map_err(|_| "The file browser returned a non-local file URI.".into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 fn zenity(
     kind: Kind,
     initial: Option<&Path>,
@@ -297,7 +305,7 @@ fn zenity(
     run_chooser(&mut command, cancel)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 fn run_chooser(command: &mut Command, cancel: &async_channel::Receiver<()>) -> PickResult {
     let mut child = command
         .stdout(Stdio::piped())

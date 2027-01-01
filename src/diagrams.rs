@@ -1,6 +1,8 @@
 //! Native Mermaid rendering, once per source/theme, away from the UI thread.
 use eframe::egui;
 use resvg::usvg;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 use std::{
     collections::VecDeque,
     sync::{
@@ -8,8 +10,8 @@ use std::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
     },
-    time::{Duration, Instant},
 };
+use web_time::Instant;
 
 #[derive(Clone)]
 enum State {
@@ -65,6 +67,17 @@ fn svg_paths(svg: &str) -> Result<(String, egui::Vec2), String> {
 }
 
 impl Renderer {
+    #[cfg(target_arch = "wasm32")]
+    fn new() -> Self {
+        let (jobs, _incoming) = mpsc::sync_channel::<Job>(1);
+        Self {
+            jobs,
+            cache: Arc::new(Mutex::new(VecDeque::new())),
+            renders: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn new() -> Self {
         let (jobs, incoming) = mpsc::sync_channel::<Job>(2);
         let cache = Arc::new(Mutex::new(VecDeque::<Entry>::new()));
@@ -125,16 +138,36 @@ impl Renderer {
             "bytes://mermaid/{}.svg",
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let job = Job {
-            source: source.into(),
-            dark,
-            uri,
-            ctx: ctx.clone(),
+        #[cfg(target_arch = "wasm32")]
+        let state = {
+            let start = Instant::now();
+            self.renders.fetch_add(1, Ordering::Relaxed);
+            match render(source, dark).and_then(|svg| svg_paths(&svg)) {
+                Ok((svg, natural)) => {
+                    ctx.include_bytes(uri.clone(), svg.into_bytes());
+                    State::Ready {
+                        uri,
+                        micros: start.elapsed().as_micros() as u64,
+                        natural,
+                    }
+                }
+                Err(error) => State::Failed(error),
+            }
         };
-        if self.jobs.try_send(job).is_err() {
-            ctx.request_repaint_after(Duration::from_millis(20));
-            return State::Pending;
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let state = {
+            let job = Job {
+                source: source.into(),
+                dark,
+                uri,
+                ctx: ctx.clone(),
+            };
+            if self.jobs.try_send(job).is_err() {
+                ctx.request_repaint_after(Duration::from_millis(20));
+                return State::Pending;
+            }
+            State::Pending
+        };
         if cache.len() >= 16
             && let Some(Entry {
                 state: State::Ready { uri, .. },
@@ -146,9 +179,9 @@ impl Renderer {
         cache.push_back(Entry {
             source: source.into(),
             dark,
-            state: State::Pending,
+            state: state.clone(),
         });
-        State::Pending
+        state
     }
 }
 

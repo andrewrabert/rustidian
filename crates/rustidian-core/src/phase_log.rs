@@ -1,7 +1,7 @@
 //! Optional timestamped phase markers for link-open timing; inactive unless
 //! `RUSTIDIAN_PHASE_LOG` names a file.
 use std::io::Write;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 pub fn enabled() -> bool {
     std::env::var_os("RUSTIDIAN_PHASE_LOG").is_some()

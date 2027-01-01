@@ -10,7 +10,7 @@ fn identifier() -> String {
 
 pub fn item(elements: Vec<Value>, files: Value) -> Value {
     json!({"id": identifier(), "status":"unpublished", "created":
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+        web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
         "elements":elements, "files":files})
 }
 

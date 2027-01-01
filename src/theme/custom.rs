@@ -231,18 +231,21 @@ pub fn css_text() -> String {
 
 pub fn write(css: &str) -> Result<Theme, String> {
     let theme = parse(css)?;
-    let path = path().ok_or_else(|| "No settings directory is available.".to_owned())?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| "No settings directory is available.".to_owned())?;
-    std::fs::create_dir_all(parent)
-        .map_err(|error| format!("Cannot create the theme folder: {error}"))?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("Cannot prepare the theme file: {error}"))?;
-    file.write_all(css.as_bytes())
-        .map_err(|error| format!("Cannot write the theme file: {error}"))?;
-    file.persist(&path)
-        .map_err(|error| format!("Cannot save the theme file: {error}"))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = path().ok_or_else(|| "No settings directory is available.".to_owned())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "No settings directory is available.".to_owned())?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("Cannot create the theme folder: {error}"))?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|error| format!("Cannot prepare the theme file: {error}"))?;
+        file.write_all(css.as_bytes())
+            .map_err(|error| format!("Cannot write the theme file: {error}"))?;
+        file.persist(&path)
+            .map_err(|error| format!("Cannot save the theme file: {error}"))?;
+    }
     Ok(theme)
 }
 

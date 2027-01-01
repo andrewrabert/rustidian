@@ -282,6 +282,12 @@ pub fn select(ctx: &egui::Context, palette: Palette) {
 /// icon. Launcher files are never edited: GNOME reloads a changed entry and
 /// then loses track of the running window (no running mark, no raise).
 #[cfg(target_os = "linux")]
+#[cfg(target_arch = "wasm32")]
+fn sync_launcher_icon(_palette: Palette) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_launcher_icon(palette: Palette) -> std::io::Result<()> {
     use std::{io::Write, path::PathBuf};
     let Some(data) = std::env::var_os("XDG_DATA_HOME")

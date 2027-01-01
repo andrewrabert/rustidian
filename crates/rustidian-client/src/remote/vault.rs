@@ -7,6 +7,7 @@ use crate::{
         collab::RemoteCollabClient,
         history::RemoteHistoryClient,
         http::{HttpTransport, append_query, encode_path_segment, encode_vault_path_segments},
+        runtime::TaskSpawner,
         sse::spawn_sse_subscription,
     },
     traits::{
@@ -54,7 +55,7 @@ struct RemoteRenameToken {
 pub struct RemoteVaultBackend {
     identity: VaultIdentity,
     http: HttpTransport,
-    runtime: tokio::runtime::Handle,
+    runtime: TaskSpawner,
     cache: Arc<BoundedReadCache>,
     history: RemoteHistoryClient,
     collab: Option<RemoteCollabClient>,
@@ -65,7 +66,7 @@ impl RemoteVaultBackend {
     pub fn new(
         identity: VaultIdentity,
         http: HttpTransport,
-        runtime: tokio::runtime::Handle,
+        runtime: TaskSpawner,
         cache: Arc<BoundedReadCache>,
         wal_dir: Option<PathBuf>,
     ) -> Self {

@@ -343,9 +343,12 @@ impl NotesApp {
 
     pub(super) fn open_remote_vault(&mut self, server_id: ServerId, vault_id: VaultId) {
         // Stop local file watcher and clear local vault state cleanly.
-        self.watcher = None;
-        self.watch_events = None;
-        self.watcher_root = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.watcher = None;
+            self.watch_events = None;
+            self.watcher_root = None;
+        }
         self.loading = None;
         self.loading_root = None;
         self.vault_listed = false;

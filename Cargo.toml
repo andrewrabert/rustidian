@@ -1,5 +1,5 @@
 [workspace]
-members = ["android", "crates/rustidian-protocol", "crates/rustidian-core", "crates/rustidian-client", "crates/rustidian-server", "crates/rustidian-cli"]
+members = ["android", "web", "crates/rustidian-protocol", "crates/rustidian-core", "crates/rustidian-client", "crates/rustidian-server", "crates/rustidian-cli"]
 default-members = ["."]
 
 [package]
@@ -20,6 +20,7 @@ default = ["desktop"]
 desktop = []
 sidebar-sdk = ["desktop"]
 android = ["eframe/android-native-activity"]
+web = []
 
 [[example]]
 name = "word_count_panel"
@@ -38,15 +39,13 @@ required-features = ["desktop"]
 [dependencies]
 rustidian-protocol = { path = "crates/rustidian-protocol" }
 rustidian-core = { path = "crates/rustidian-core" }
-rustidian-client = { path = "crates/rustidian-client" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
 url = "2"
 egui = { version = "0.38", default-features = false, features = ["serde", "experimental"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-eframe = { version = "0.38", default-features = false, features = ["glow", "x11", "wayland", "clipboard", "links"] }
+eframe = { version = "0.38", default-features = false, features = ["glow"] }
 epaint = { version = "0.38", default-features = false, features = ["color_fonts"] }
 egui_commonmark = { version = "0.27", default-features = false, features = ["pulldown_cmark"] }
-egui_extras = { version = "0.38", default-features = false, features = ["file", "image", "gif", "webp", "http"] }
+egui_extras = { version = "0.38", default-features = false, features = ["image", "gif", "webp", "http"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 walkdir = "3"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -54,9 +53,7 @@ ratex-parser = { version = "0.1", default-features = false }
 ratex-layout = { version = "0.1", default-features = false }
 ratex-types = "0.1"
 ratex-svg = { version = "0.1", default-features = false, features = ["embed-fonts"] }
-notify = "9"
 nucleo-matcher = "0.3"
-rustix = { version = "1", features = ["event", "fs", "pipe", "process"] }
 base64 = "0.23"
 percent-encoding = "2"
 async-channel = "2"
@@ -67,14 +64,32 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-fan
 serde = { version = "1", features = ["derive"] }
 # Drawing snapshots and plugin messages must retain fractional coordinates exactly.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
-tempfile = "3"
 mermaid-rs-renderer = { version = "0.3", default-features = false }
 resvg = { version = "0.51", default-features = false, features = ["fontdb", "text", "raster-images"] }
-redb = "5"
 imara-diff = { version = "0.2", default-features = false }
 fastrand = "2"
 flate2 = "1"
 htmd = "0.8"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustidian-client = { path = "crates/rustidian-client" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+eframe = { version = "0.38", default-features = false, features = ["x11", "wayland", "clipboard", "links"] }
+egui_extras = { version = "0.38", default-features = false, features = ["file"] }
+notify = "9"
+rustix = { version = "1", features = ["event", "fs", "pipe", "process"] }
+tempfile = "3"
+redb = "5"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rustidian-client = { path = "crates/rustidian-client", default-features = false, features = ["web"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
+fastrand = { version = "2", features = ["js"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["console", "Document", "Element", "HtmlCanvasElement", "Location", "Storage", "Window"] }
 
 [dev-dependencies]
 criterion = "0.8"
@@ -85,7 +100,7 @@ name = "vault_index"
 harness = false
 
 # A launch's activation token raises the running window (src/window.rs).
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 trash = "5"
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -114,6 +129,10 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.wasm-release]
+inherits = "release"
+strip = "debuginfo"
 
 [patch.crates-io]
 epaint = { path = "vendor/epaint" }

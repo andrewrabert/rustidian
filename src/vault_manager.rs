@@ -183,6 +183,37 @@ impl Manager {
         self.parent_enter_observed = false;
     }
 
+    /// Opens the switcher and pre-populates the Add Server dialog with `url`,
+    /// immediately probing it when the URL is valid without insecure-HTTP opt-in.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn prefill_and_probe_server(&mut self, url: String, bridge: &mut ClientBridge) {
+        let trimmed = url.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.open = true;
+        self.page = Page::Home;
+        let allow_insecure_http = url_requires_insecure_opt_in(&trimmed);
+        let can_probe = can_submit_server_url(&trimmed, allow_insecure_http);
+        self.add_server = Some(AddServerModal {
+            editing_id: None,
+            url: trimmed.clone(),
+            name: String::new(),
+            allow_insecure_http,
+            probing: can_probe,
+            probed_url: can_probe.then_some(trimmed.clone()),
+            probe_result: None,
+            pending_connect_after_save: false,
+            pending_pat_after_save: false,
+        });
+        if can_probe {
+            bridge.send(BridgeCommand::ProbeServer {
+                url: trimmed,
+                allow_insecure_http,
+            });
+        }
+    }
+
     /// Opens the switcher directly into OAuth 2.1 PKCE sign-in for `server_id`.
     pub fn start_sign_in(
         &mut self,

@@ -47,6 +47,10 @@ pub struct RenamePlan {
     to: PathBuf,
     source: Vec<Document>,
     kind: MoveKind,
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", target_os = "android")),
+        allow(dead_code)
+    )]
     metadata: std::fs::Metadata,
     entries: Vec<(PathBuf, bool)>,
     rewrites: Vec<Rewrite>,
@@ -890,47 +894,53 @@ impl Vault {
                 .map_err(|error| format!("Cannot rename file or folder: {error}"))?;
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android")))]
-        return Err("Guarded renaming is currently available on Linux, macOS and Android.".into());
-        for note in &mut self.notes {
-            // Mutating an unchanged path would copy the entire shared note.
-            if note.path == plan.from || (folder && note.path.starts_with(&plan.from)) {
-                note.path = moved_path(&note.path, &plan.from, &plan.to, folder);
+        {
+            let _ = (plan, folder, image);
+            Err("Guarded renaming is currently available on Linux, macOS and Android.".into())
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+        {
+            for note in &mut self.notes {
+                // Mutating an unchanged path would copy the entire shared note.
+                if note.path == plan.from || (folder && note.path.starts_with(&plan.from)) {
+                    note.path = moved_path(&note.path, &plan.from, &plan.to, folder);
+                }
             }
-        }
-        if folder {
-            for path in &mut self.folders {
-                *path = moved_path(path, &plan.from, &plan.to, true);
+            if folder {
+                for path in &mut self.folders {
+                    *path = moved_path(path, &plan.from, &plan.to, true);
+                }
+                self.folders.sort();
+            } else {
+                self.folders.extend(
+                    plan.to
+                        .ancestors()
+                        .skip(1)
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .map(Path::to_owned),
+                );
+                self.folders.sort();
+                self.folders.dedup();
             }
-            self.folders.sort();
-        } else {
-            self.folders.extend(
-                plan.to
-                    .ancestors()
-                    .skip(1)
-                    .filter(|path| !path.as_os_str().is_empty())
-                    .map(Path::to_owned),
-            );
-            self.folders.sort();
-            self.folders.dedup();
-        }
-        for path in &mut self.attachments {
-            *path = moved_path(path, &plan.from, &plan.to, folder);
-        }
-        self.rebuild_lookup();
-        let rewrites = plan
-            .rewrites
-            .into_iter()
-            .map(|mut rewrite| {
-                rewrite.document.path =
-                    moved_path(&rewrite.document.path, &plan.from, &plan.to, folder);
-                rewrite
+            for path in &mut self.attachments {
+                *path = moved_path(path, &plan.from, &plan.to, folder);
+            }
+            self.rebuild_lookup();
+            let rewrites = plan
+                .rewrites
+                .into_iter()
+                .map(|mut rewrite| {
+                    rewrite.document.path =
+                        moved_path(&rewrite.document.path, &plan.from, &plan.to, folder);
+                    rewrite
+                })
+                .collect();
+            Ok(LinkUpdates {
+                root: self.root.clone(),
+                path: plan.to,
+                rewrites,
             })
-            .collect();
-        Ok(LinkUpdates {
-            root: self.root.clone(),
-            path: plan.to,
-            rewrites,
-        })
+        }
     }
 
     pub fn finish_link_updates(&mut self, updates: LinkUpdates) -> RenameOutcome {
@@ -978,18 +988,26 @@ impl Vault {
         if metadata.file_type().is_symlink() || metadata.is_dir() != folder {
             return Err("Choose an existing file or folder.".into());
         }
-        #[cfg(not(target_os = "android"))]
-        trash::delete(&absolute)
-            .map_err(|error| format!("Cannot move to system Trash: {error}"))?;
-        #[cfg(target_os = "android")]
-        move_to_vault_trash(&self.root, &absolute)
-            .map_err(|error| format!("Cannot move to vault Trash: {error}"))?;
-        self.notes.retain(|note| !note.path.starts_with(path));
-        self.attachments
-            .retain(|attachment| !attachment.starts_with(path));
-        self.folders.retain(|entry| !entry.starts_with(path));
-        self.rebuild_lookup();
-        Ok(())
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = absolute;
+            Err("Local vault trash is not supported in the browser.".into())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            #[cfg(not(target_os = "android"))]
+            trash::delete(&absolute)
+                .map_err(|error| format!("Cannot move to system Trash: {error}"))?;
+            #[cfg(target_os = "android")]
+            move_to_vault_trash(&self.root, &absolute)
+                .map_err(|error| format!("Cannot move to vault Trash: {error}"))?;
+            self.notes.retain(|note| !note.path.starts_with(path));
+            self.attachments
+                .retain(|attachment| !attachment.starts_with(path));
+            self.folders.retain(|entry| !entry.starts_with(path));
+            self.rebuild_lookup();
+            Ok(())
+        }
     }
 }
 

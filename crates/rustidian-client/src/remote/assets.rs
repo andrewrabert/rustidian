@@ -5,6 +5,7 @@ use crate::{
     remote::{
         cache::{BoundedReadCache, CachedEntry},
         http::{HttpTransport, encode_path_segment, encode_vault_path_segments},
+        runtime::TaskSpawner,
     },
     traits::{
         AssetBlob, AssetProvider, AssetState, BoxFuture, ExternalMediaHandle, ResolvedAssetTarget,
@@ -14,9 +15,10 @@ use crate::{
 use http::Method;
 use rustidian_core::snapshot::{VaultSnapshot, sha256_revision};
 use rustidian_protocol::{Revision, VaultId, VaultPath};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
 use std::{
     collections::{HashMap, HashSet},
-    io::Write,
     sync::{Arc, Mutex},
 };
 
@@ -24,7 +26,7 @@ use std::{
 /// asynchronously with bounded LRU caching and repaint wake callbacks.
 pub struct RemoteAssetProvider {
     http: HttpTransport,
-    runtime: tokio::runtime::Handle,
+    runtime: TaskSpawner,
     cache: Arc<BoundedReadCache>,
     in_flight: Arc<Mutex<HashSet<(VaultId, VaultPath)>>>,
     missing: Arc<Mutex<HashMap<(VaultId, VaultPath), String>>>,
@@ -33,11 +35,7 @@ pub struct RemoteAssetProvider {
 
 impl RemoteAssetProvider {
     #[must_use]
-    pub fn new(
-        http: HttpTransport,
-        runtime: tokio::runtime::Handle,
-        cache: Arc<BoundedReadCache>,
-    ) -> Self {
+    pub fn new(http: HttpTransport, runtime: TaskSpawner, cache: Arc<BoundedReadCache>) -> Self {
         Self {
             http,
             runtime,
@@ -163,27 +161,38 @@ impl AssetProvider for RemoteAssetProvider {
                 encode_path_segment(vid.as_str()),
                 encode_vault_path_segments(&vp)
             );
-            let resp = self
-                .http
-                .send_raw(Method::GET, &rel, &[], None, None)
-                .await?;
-            let ext = vp.extension().unwrap_or("bin");
-            let mut temp = tempfile::Builder::new()
-                .prefix("rustidian-media-")
-                .suffix(&format!(".{ext}"))
-                .tempfile()?;
-            #[cfg(unix)]
+            #[cfg(target_arch = "wasm32")]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ =
-                    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o600));
+                Ok(ExternalMediaHandle::StreamUrl {
+                    url: self.http.full_url(&rel),
+                })
             }
-            temp.write_all(&resp.body)?;
-            temp.as_file().sync_all()?;
-            let (_, staged_path) = temp
-                .keep()
-                .map_err(|e| ClientError::Io(e.error.to_string()))?;
-            Ok(ExternalMediaHandle::StagedTempFile(staged_path))
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let resp = self
+                    .http
+                    .send_raw(Method::GET, &rel, &[], None, None)
+                    .await?;
+                let ext = vp.extension().unwrap_or("bin");
+                let mut temp = tempfile::Builder::new()
+                    .prefix("rustidian-media-")
+                    .suffix(&format!(".{ext}"))
+                    .tempfile()?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(
+                        temp.path(),
+                        std::fs::Permissions::from_mode(0o600),
+                    );
+                }
+                temp.write_all(&resp.body)?;
+                temp.as_file().sync_all()?;
+                let (_, staged_path) = temp
+                    .keep()
+                    .map_err(|e| ClientError::Io(e.error.to_string()))?;
+                Ok(ExternalMediaHandle::StagedTempFile(staged_path))
+            }
         })
     }
 

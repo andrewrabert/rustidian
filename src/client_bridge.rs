@@ -13,18 +13,26 @@
 //!   monotonic `generation` counter so switching or closing vaults discards
 //!   superseded completions cleanly.
 
+#[cfg(not(target_arch = "wasm32"))]
 use chrono::{Duration as ChronoDuration, Utc};
 use eframe::egui;
+#[cfg(target_arch = "wasm32")]
+use rustidian_client::MemoryCredentialStore;
 use rustidian_client::{
     AdminCollabSessionFilter, CancellationToken, ClientError, ClientRegistry, CollabDocHandle,
-    CredentialStore, EncryptedFileCredentialStore, RemoteClient, RemoteClientConfig, SecretString,
-    ServerClient, ServerProfile, StoredCredential, SyncUpdate, UserListFilter, VaultBackend,
-    VaultSnapshot,
+    CredentialStore, RemoteClient, RemoteClientConfig, SecretString, ServerClient, ServerProfile,
+    StoredCredential, SyncUpdate, UserListFilter, VaultBackend, VaultSnapshot,
+    remote::http::{HttpTransport, revoke_oauth_token},
+};
+#[cfg(not(target_arch = "wasm32"))]
+use rustidian_client::{
+    EncryptedFileCredentialStore,
     remote::http::{
-        HttpTransport, build_authorize_url, discover_oauth, exchange_code, generate_pkce,
-        register_dcr, revoke_oauth_token,
+        build_authorize_url, discover_oauth, exchange_code, generate_pkce, register_dcr,
     },
 };
+#[cfg(not(target_arch = "wasm32"))]
+use rustidian_protocol::DcrRequest;
 use rustidian_protocol::{
     AcquireLockRequest, AdminCollabSessionDto, AdminCreateUserRequest, AdminCreateUserResponse,
     AdminInviteDto, AdminOAuthClientDto, AdminResetPasswordRequest, AdminResetPasswordResponse,
@@ -32,30 +40,36 @@ use rustidian_protocol::{
     AuditLogFilter, AuthMode, ChangePasswordRequest, CollabCloseReason, CollabEvent,
     CollabFlushResponse, CollabMode, CollabSyncState, ConflictResolution, CreateInviteRequest,
     CreateInviteResponse, CreateNoteRequest, CreatePatRequest, CreatePatResponse,
-    CreateVaultRequest, DcrRequest, EventEnvelope, HealthResponse, InviteStatus, LockChangeAction,
-    MutationId, NoteDocumentDto, OAuthConsentDto, OAuthScope, PaginatedResponse, PatSummaryDto,
+    CreateVaultRequest, EventEnvelope, HealthResponse, InviteStatus, LockChangeAction, MutationId,
+    NoteDocumentDto, OAuthConsentDto, OAuthScope, PaginatedResponse, PatSummaryDto,
     PermissionRevokedReason, PresenceEntry, PrincipalInfo, ProblemDetails, Revision,
     SaveNoteRequest, SaveNoteResult, ServerCapabilities, ServerEvent, ServerId, SessionDto,
     TrashReceipt, UpdateProfileRequest, UpdateVaultRequest, UserId, UserProfileDto,
     VaultCollabSettings, VaultDetailDto, VaultId, VaultIdentity, VaultPath, VaultPermission,
     VaultSettingsDto, VaultSettingsPatch, VaultSummary,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Arc, OnceLock, RwLock,
+        Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     sync::Notify,
 };
+use web_time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 const OAUTH_LOOPBACK_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(not(target_arch = "wasm32"))]
 const OAUTH_CALLBACK_MAX_BYTES: usize = 8 * 1024;
 const SSE_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const SSE_MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -169,10 +183,12 @@ pub struct ConnectionBannerState {
 pub struct OAuthLoopbackFlow {
     pub server_id: ServerId,
     pub cancel: CancellationToken,
+    #[cfg(not(target_arch = "wasm32"))]
     cancel_notify: Arc<Notify>,
 }
 
 impl OAuthLoopbackFlow {
+    #[cfg(not(target_arch = "wasm32"))]
     fn new(server_id: ServerId) -> Self {
         Self {
             server_id,
@@ -183,6 +199,7 @@ impl OAuthLoopbackFlow {
 
     pub fn cancel(&self) {
         self.cancel.cancel();
+        #[cfg(not(target_arch = "wasm32"))]
         self.cancel_notify.notify_waiters();
     }
 }
@@ -800,6 +817,7 @@ pub struct ClientBridge {
     registry: ClientRegistry,
     credentials: Arc<dyn CredentialStore>,
     wal_base_dir: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
     runtime: OnceLock<tokio::runtime::Runtime>,
     repaint_ctx: Arc<RwLock<Option<egui::Context>>>,
     tx: async_channel::Sender<BridgeMessage>,
@@ -833,14 +851,18 @@ impl ClientBridge {
     #[must_use]
     pub fn with_dirs(data_dir: PathBuf, state_dir: PathBuf) -> Self {
         let registry = ClientRegistry::new(data_dir);
+        #[cfg(not(target_arch = "wasm32"))]
         let credentials: Arc<dyn CredentialStore> =
             Arc::new(EncryptedFileCredentialStore::new(&state_dir));
+        #[cfg(target_arch = "wasm32")]
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
         let wal_base_dir = state_dir.join("collab-wal");
         let (tx, rx) = async_channel::unbounded();
         Self {
             registry,
             credentials,
             wal_base_dir,
+            #[cfg(not(target_arch = "wasm32"))]
             runtime: OnceLock::new(),
             repaint_ctx: Arc::new(RwLock::new(None)),
             tx,
@@ -865,7 +887,14 @@ impl ClientBridge {
     /// Guaranteed to stay `false` in Mode 1 Local Embedded usage.
     #[must_use]
     pub fn runtime_initialized(&self) -> bool {
-        self.runtime.get().is_some()
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.runtime.get().is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     #[must_use]
@@ -1758,14 +1787,31 @@ impl ClientBridge {
                         return req_id;
                     }
                 };
-                let flow = OAuthLoopbackFlow::new(server_id.clone());
-                self.oauth_flows.insert(server_id.clone(), flow.clone());
-                let creds = Arc::clone(&self.credentials);
-                let tx = self.tx.clone();
-                let ctx = Arc::clone(&self.repaint_ctx);
-                self.spawn_remote(async move {
-                    oauth_loopback_task(req_id, server_id, client, creds, flow, tx, ctx).await;
-                });
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = client;
+                    self.emit_public(
+                        None,
+                        BridgeEvent::AuthSignedIn {
+                            req_id,
+                            server_id,
+                            result: Err(BridgeError::message(
+                                "Interactive OAuth loopback sign-in requires the desktop or mobile app. Sign in with a Personal Access Token (PAT) in the browser.",
+                            )),
+                        },
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let flow = OAuthLoopbackFlow::new(server_id.clone());
+                    self.oauth_flows.insert(server_id.clone(), flow.clone());
+                    let creds = Arc::clone(&self.credentials);
+                    let tx = self.tx.clone();
+                    let ctx = Arc::clone(&self.repaint_ctx);
+                    self.spawn_remote(async move {
+                        oauth_loopback_task(req_id, server_id, client, creds, flow, tx, ctx).await;
+                    });
+                }
             }
             BridgeCommand::SignInWithPat { server_id, pat } => {
                 let client = match self.ensure_client(&server_id) {
@@ -3488,6 +3534,7 @@ impl ClientBridge {
             .map(|active| (self.vault_generation, Arc::clone(&active.backend)))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn ensure_runtime(&self) -> &tokio::runtime::Runtime {
         self.runtime.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
@@ -3499,11 +3546,20 @@ impl ClientBridge {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn spawn_remote<F>(&self, fut: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         self.ensure_runtime().spawn(fut);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn spawn_remote<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + 'static,
+    {
+        wasm_bindgen_futures::spawn_local(fut);
     }
 
     fn ensure_client(&mut self, server_id: &ServerId) -> Result<Arc<RemoteClient>, BridgeError> {
@@ -3522,6 +3578,7 @@ impl ClientBridge {
             })
             .ok_or_else(|| BridgeError::message(format!("Unknown server '{server_id}'.")))?;
 
+        #[cfg(not(target_arch = "wasm32"))]
         let _enter = self.ensure_runtime().enter();
         let mut config = RemoteClientConfig::new(
             profile.id.clone(),
@@ -3529,7 +3586,10 @@ impl ClientBridge {
             Arc::clone(&self.credentials),
         );
         config.allow_insecure_http = profile.allow_insecure_http;
-        config.wal_base_dir = Some(self.wal_base_dir.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            config.wal_base_dir = Some(self.wal_base_dir.clone());
+        }
         let client = Arc::new(RemoteClient::new(config).map_err(|e| BridgeError::from_client(&e))?);
         self.clients.insert(server_id.clone(), Arc::clone(&client));
         Ok(client)
@@ -3722,6 +3782,7 @@ async fn sign_out_task(
         .map_err(|e| BridgeError::from_client(&e))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn oauth_loopback_task(
     req_id: u64,
     server_id: ServerId,
@@ -3754,6 +3815,7 @@ async fn oauth_loopback_task(
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn run_oauth_loopback_inner(
     req_id: u64,
     server_id: &ServerId,
@@ -3898,6 +3960,7 @@ async fn run_oauth_loopback_inner(
     }))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn wait_for_oauth_callback(
     listener: TcpListener,
     expected_state: &str,
@@ -4009,6 +4072,7 @@ async fn wait_for_oauth_callback(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn write_http_response(
     stream: &mut tokio::net::TcpStream,
     status: &str,
@@ -4022,6 +4086,7 @@ async fn write_http_response(
     stream.shutdown().await
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -4031,6 +4096,22 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_bg<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    tokio::spawn(fut);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_bg<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + 'static,
+{
+    wasm_bindgen_futures::spawn_local(fut);
 }
 
 async fn open_remote_vault_task(
@@ -4100,7 +4181,7 @@ async fn open_remote_vault_task(
         let sync_cancel = cancel.clone();
         let sync_tx = tx.clone();
         let sync_ctx = Arc::clone(&ctx);
-        tokio::spawn(async move {
+        spawn_bg(async move {
             run_sync_stream(
                 sync_backend,
                 sync_vault_id,
@@ -4120,7 +4201,7 @@ async fn open_remote_vault_task(
         let sse_cancel = cancel;
         let sse_tx = tx;
         let sse_ctx = ctx;
-        tokio::spawn(async move {
+        spawn_bg(async move {
             run_sse_loop(
                 sse_backend,
                 sse_vault_id,
@@ -4226,7 +4307,7 @@ async fn run_sse_loop(
                                 let c = cancel.clone();
                                 let t = tx.clone();
                                 let r = Arc::clone(&ctx);
-                                tokio::spawn(async move {
+                                spawn_bg(async move {
                                     run_sync_stream(b, v, generation, c, t, r).await;
                                 });
                             }
@@ -4263,7 +4344,7 @@ async fn run_sse_loop(
         if cancel.is_cancelled() {
             break;
         }
-        tokio::time::sleep(backoff).await;
+        rustidian_client::remote::sleep(backoff).await;
         backoff = (backoff * 2).min(SSE_MAX_BACKOFF);
     }
 }

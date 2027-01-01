@@ -1,0 +1,4 @@
+# The web build's window and the state it holds as it opens are deeper than wasm's 1 MiB
+# stack, which overflowing leaves the page grey, so it is given 16 MiB.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=16777216"]

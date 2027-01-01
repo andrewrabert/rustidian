@@ -612,14 +612,17 @@ fn button_outlines_path() -> Option<std::path::PathBuf> {
 }
 
 pub fn set_button_outlines(ctx: &egui::Context, enabled: bool) -> std::io::Result<()> {
-    use std::io::Write;
-    let path = button_outlines_path()
-        .ok_or_else(|| std::io::Error::other("No settings directory is available"))?;
-    let parent = path.parent().expect("settings path has a parent");
-    std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(if enabled { b"true" } else { b"false" })?;
-    file.persist(&path)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::Write;
+        let path = button_outlines_path()
+            .ok_or_else(|| std::io::Error::other("No settings directory is available"))?;
+        let parent = path.parent().expect("settings path has a parent");
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(if enabled { b"true" } else { b"false" })?;
+        file.persist(&path)?;
+    }
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("button-outlines"), enabled));
     ctx.request_repaint();
     Ok(())

@@ -1,4 +1,5 @@
 /target/
+/dist/
 /reports/
 /assets/icons/proof/renders/traced-callout-*.png
 __pycache__/

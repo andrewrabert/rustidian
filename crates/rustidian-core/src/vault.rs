@@ -1,13 +1,16 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
 use std::{
     collections::HashMap,
     fs,
-    io::Write,
     path::{Component, Path, PathBuf},
     sync::atomic::Ordering,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use tempfile::NamedTempFile;
 use walkdir::WalkDir;
+use web_time::Instant;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -1766,7 +1769,9 @@ impl Vault {
 pub struct PendingSave {
     pub path: PathBuf,
     pub text: String,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     root: PathBuf,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     guest: bool,
     original: Option<String>,
 }
@@ -1779,6 +1784,14 @@ impl PendingSave {
 
     /// Atomically replaces the note, keeping its permissions, unless it no longer
     /// holds the text it was loaded or last saved with.
+    #[cfg(target_arch = "wasm32")]
+    pub fn write(&self) -> Result<()> {
+        Err("Local file writes are not supported in the browser.".into())
+    }
+
+    /// Atomically replaces the note, keeping its permissions, unless it no longer
+    /// holds the text it was loaded or last saved with.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn write(&self) -> Result<()> {
         let absolute = if self.guest {
             let metadata = fs::symlink_metadata(&self.path).map_err(|error| error.to_string())?;
@@ -1871,6 +1884,7 @@ pub(crate) fn safe_file_path(
     Ok(absolute)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prepare_file(
     absolute: &Path,
     bytes: &[u8],
@@ -1893,6 +1907,39 @@ pub(crate) fn prepare_file(
         .sync_all()
         .map_err(|e| format!("Cannot flush note: {e}"))?;
     Ok(temporary)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct PreparedFileError {
+    pub error: std::io::Error,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::fmt::Display for PreparedFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct PreparedFile;
+
+#[cfg(target_arch = "wasm32")]
+impl PreparedFile {
+    pub fn persist_noclobber(self, _path: &Path) -> std::result::Result<(), PreparedFileError> {
+        Err(PreparedFileError {
+            error: std::io::Error::other("Local file writes are not supported in the browser."),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn prepare_file(
+    _absolute: &Path,
+    _bytes: &[u8],
+    _permissions: Option<fs::Permissions>,
+) -> Result<PreparedFile> {
+    Err("Local file writes are not supported in the browser.".into())
 }
 
 pub fn is_markdown(path: &Path) -> bool {

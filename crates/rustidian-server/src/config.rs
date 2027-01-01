@@ -31,12 +31,12 @@ pub struct ServerConfig {
     pub external_idp_issuer: Option<String>,
     /// External IdP JWKS URI (`oauth2-external` mode).
     pub external_idp_jwks_uri: Option<String>,
-    /// Explicit browser `Origin` allowlist for CORS, `/mcp`, and `/collab/ws`.
-    pub allowed_origins: Vec<String>,
     /// Optional `(username, password)` initial owner bootstrap in `oauth2-embedded` mode.
     pub bootstrap_owner: Option<(String, String)>,
     /// Optional file path (`0600`) to write an initial owner PAT on first bootstrap.
     pub bootstrap_owner_pat_file: Option<PathBuf>,
+    /// Optional static web UI directory (Trunk `dist/` bundle) served at `/`.
+    pub web_dir: Option<PathBuf>,
     /// Configured protocol & collaboration limits.
     pub limits: ServerLimits,
     /// Access token TTL in seconds (default 900s = 15 min).
@@ -62,9 +62,9 @@ impl ServerConfig {
             allow_unauthenticated_remote: false,
             external_idp_issuer: None,
             external_idp_jwks_uri: None,
-            allowed_origins: Vec::new(),
             bootstrap_owner: None,
             bootstrap_owner_pat_file: None,
+            web_dir: None,
             limits: ServerLimits::default(),
             access_token_ttl_secs: 900,
             refresh_token_ttl_days: 30,
@@ -124,41 +124,6 @@ impl ServerConfig {
             return raw.trim_end_matches('/').to_owned();
         }
         format!("http://{}", self.listen_addr)
-    }
-
-    /// Validates an HTTP `Origin` header per `AUTH_AND_MCP.md` §4.3 & §5.1.
-    ///
-    /// Absent `Origin` is allowed for native desktop/Android/CLI clients.
-    /// Present `Origin` MUST match `public_base_url`, a loopback origin, or `allowed_origins`.
-    #[must_use]
-    pub fn is_allowed_origin(&self, origin: Option<&str>) -> bool {
-        let Some(raw) = origin else {
-            return true;
-        };
-        let normalized = raw.trim().trim_end_matches('/');
-        if normalized.is_empty() {
-            return false;
-        }
-        if self
-            .allowed_origins
-            .iter()
-            .any(|o| o.trim_end_matches('/').eq_ignore_ascii_case(normalized))
-        {
-            return true;
-        }
-        let base = self.effective_base_url();
-        if let (Ok(orig_url), Ok(base_url)) = (Url::parse(normalized), Url::parse(&base))
-            && orig_url.origin() == base_url.origin()
-        {
-            return true;
-        }
-        if let Ok(orig_url) = Url::parse(normalized)
-            && matches!(orig_url.scheme(), "http" | "https")
-            && orig_url.host_str().is_some_and(is_loopback_hostname)
-        {
-            return true;
-        }
-        false
     }
 }
 

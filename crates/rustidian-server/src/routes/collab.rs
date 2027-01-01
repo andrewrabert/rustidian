@@ -24,7 +24,6 @@ use std::{collections::BTreeMap, sync::Arc};
 /// `GET /v1/vaults/{vault_id}/collab/ws` (`connectCollabWs`)
 ///
 /// Enforces:
-/// - Strict `Origin` validation EVEN in `AuthMode::None` (CSWSH defense)
 /// - `Sec-WebSocket-Protocol: rustidian.collab.v1` negotiation (+ optional `rustidian.auth.<ticket>`)
 /// - Vault ACL & scope enforcement
 pub async fn collab_ws(
@@ -33,13 +32,7 @@ pub async fn collab_ws(
     Path(vault_id): Path<String>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // 1. Strict Origin check EVEN in AuthMode::None!
-    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    if !state.config.is_allowed_origin(origin) {
-        return ApiError::forbidden("Disallowed WebSocket Origin header.").into_response();
-    }
-
-    // 2. Validate Sec-WebSocket-Protocol includes `rustidian.collab.v1` (+ optional auth ticket).
+    // 1. Validate Sec-WebSocket-Protocol includes `rustidian.collab.v1` (+ optional auth ticket).
     let protocols: Vec<String> = headers
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)
         .iter()

@@ -9,7 +9,8 @@ pub use rustidian_core::paged::*;
 pub fn prefetch(ctx: &egui::Context, vault: &crate::vault::Vault, path: &std::path::Path) {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use web_time::Instant;
 
     // Ignore passing keystrokes. Issue one hint for the settled selection.
     type Hint = (u64, PathBuf, Option<Instant>);

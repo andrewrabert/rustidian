@@ -4,8 +4,8 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
 };
+use web_time::Instant;
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 

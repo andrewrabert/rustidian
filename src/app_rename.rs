@@ -184,7 +184,7 @@ impl NotesApp {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.refresh_required = true;
-                self.refresh_due = Some(std::time::Instant::now());
+                self.refresh_due = Some(web_time::Instant::now());
                 Err("Rename interrupted. Check the file names before retrying.".into())
             }
         };
@@ -203,7 +203,7 @@ impl NotesApp {
                 let stale_listing = listing_only && has_index;
                 if self.loading.take().is_some() || stale_listing {
                     self.refresh_required = true;
-                    self.refresh_due = Some(std::time::Instant::now());
+                    self.refresh_due = Some(web_time::Instant::now());
                 }
                 self.storage.generation += 1;
                 if !stale_listing {

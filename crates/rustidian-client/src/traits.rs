@@ -42,7 +42,12 @@ use std::{
 };
 
 /// Object-safe boxed future used by dynamically dispatched client traits.
+#[cfg(not(target_arch = "wasm32"))]
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Object-safe boxed future used by dynamically dispatched client traits on single-threaded `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Lightweight cooperative cancellation token shared across async/threaded operations.
 #[derive(Clone, Debug, Default)]

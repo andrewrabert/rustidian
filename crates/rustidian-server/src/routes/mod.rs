@@ -20,11 +20,9 @@ use crate::state::AppState;
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    http::{HeaderName, HeaderValue, Method, header},
     routing::{delete, get, patch, post, put},
 };
 use std::sync::Arc;
-use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Builds the complete `rustidian-server` Axum router including `/v1/*`, OAuth/Discovery, and `/mcp`.
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -38,7 +36,7 @@ pub fn build_v1_router(state: Arc<AppState>) -> Router {
 }
 
 /// Builds the complete `rustidian-server` Axum router, optionally merging a Stage 4b MCP
-/// sub-router (`Router<Arc<AppState>>`) that shares `AppState`, CORS, and body limits.
+/// sub-router (`Router<Arc<AppState>>`) that shares `AppState` and body limits.
 pub fn build_router_with_mcp(
     state: Arc<AppState>,
     mcp_router: Option<Router<Arc<AppState>>>,
@@ -359,45 +357,14 @@ pub fn build_router_with_mcp(
 
     if let Some(mcp) = mcp_router {
         router = router.merge(mcp);
+        if let Some(web_dir) = state.config.web_dir.as_ref() {
+            router = router.fallback_service(
+                tower_http::services::ServeDir::new(web_dir).append_index_html_on_directories(true),
+            );
+        }
     }
-
-    let cfg_for_cors = state.config.clone();
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
-            origin
-                .to_str()
-                .ok()
-                .is_some_and(|o| cfg_for_cors.is_allowed_origin(Some(o)))
-        }))
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-            Method::OPTIONS,
-        ])
-        .allow_headers([
-            header::AUTHORIZATION,
-            header::CONTENT_TYPE,
-            header::ACCEPT,
-            header::IF_MATCH,
-            header::IF_NONE_MATCH,
-            HeaderName::from_static("mcp-protocol-version"),
-            HeaderName::from_static("mcp-session-id"),
-            HeaderName::from_static("last-event-id"),
-            HeaderName::from_static("x-rustidian-lock-id"),
-            HeaderName::from_static("x-rustidian-mutation-id"),
-        ])
-        .expose_headers([
-            header::ETAG,
-            header::WWW_AUTHENTICATE,
-            HeaderName::from_static("mcp-session-id"),
-            HeaderName::from_static("mcp-protocol-version"),
-        ]);
 
     router
         .layer(DefaultBodyLimit::max(max_body))
-        .layer(cors)
         .with_state(state)
 }

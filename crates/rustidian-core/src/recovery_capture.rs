@@ -1,25 +1,30 @@
 //! A bounded background queue; neither database access nor content hashing runs
 //! in an editor frame. Deferred versions coalesce by file until their interval.
 use crate::recovery::{Config, History};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{collections::HashMap, sync::mpsc::SyncSender, time::Duration};
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender},
-    time::{Duration, Instant},
+    sync::mpsc::{self, Receiver},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use web_time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Request {
     Capture(PathBuf, String, Config),
     Clear(mpsc::Sender<Result<(), String>>),
     Configure(Config),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Deferred {
     text: String,
     config: Config,
     due: Instant,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Recorder {
     sender: SyncSender<Request>,
     worker: std::thread::JoinHandle<()>,
@@ -28,6 +33,42 @@ pub struct Recorder {
     config: Config,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub struct Recorder {
+    pub errors: Receiver<String>,
+    pub events: Receiver<PathBuf>,
+    config: Config,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Recorder {
+    pub fn start(_history: History, config: Config, _wake: impl Fn() + Send + 'static) -> Self {
+        let (_err_tx, errors) = mpsc::channel();
+        let (_ev_tx, events) = mpsc::channel();
+        Self {
+            errors,
+            events,
+            config,
+        }
+    }
+
+    pub fn capture(&self, _path: &Path, _text: &str, _config: &Config) -> bool {
+        true
+    }
+
+    pub fn configure(&mut self, config: &Config) -> bool {
+        self.config = config.clone();
+        true
+    }
+
+    pub fn clear(&self) -> Result<Receiver<Result<(), String>>, String> {
+        let (reply, receiver) = mpsc::channel();
+        let _ = reply.send(Ok(()));
+        Ok(receiver)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Recorder {
     pub fn start(history: History, config: Config, wake: impl Fn() + Send + 'static) -> Self {
         let (sender, receiver) = mpsc::sync_channel(16);

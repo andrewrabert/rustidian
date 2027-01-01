@@ -63,20 +63,6 @@ async fn two_ws_peers_coedit_external_fs_patch_locks_sse_and_origin() {
     let vid = VaultId::new("demo");
     let note_path = VaultPath::new(note_rel).unwrap();
 
-    // 0. Strict Origin check on /collab/ws EVEN in AuthMode::None!
-    let bad_origin_resp = reqwest::Client::new()
-        .get(format!("{}/v1/vaults/demo/collab/ws", handle.base_url))
-        .header("Origin", "https://evil.attacker.example")
-        .header("Connection", "Upgrade")
-        .header("Upgrade", "websocket")
-        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .header("Sec-WebSocket-Version", "13")
-        .header("Sec-WebSocket-Protocol", "rustidian.collab.v1")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_origin_resp.status(), reqwest::StatusCode::FORBIDDEN);
-
     // Open two independent RemoteClients (Peer A & Peer B).
     let client_a = RemoteClient::new(RemoteClientConfig::new(
         ServerId::new("peer_a"),

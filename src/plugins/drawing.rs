@@ -75,32 +75,40 @@ impl DrawingPlugin {
                     } else {
                         vault_root.join(suggested_folder.as_str())
                     };
-                    std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
-                    let mut suffix = 0usize;
-                    let target = loop {
-                        let file_name = if suffix == 0 {
-                            format!("{stem}.{extension}")
-                        } else {
-                            format!("{stem} {suffix}.{extension}")
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = (&base_dir, &stem, &extension, &bytes);
+                        Err("Local drawing export is not supported in the browser.".into())
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
+                        let mut suffix = 0usize;
+                        let target = loop {
+                            let file_name = if suffix == 0 {
+                                format!("{stem}.{extension}")
+                            } else {
+                                format!("{stem} {suffix}.{extension}")
+                            };
+                            let candidate = base_dir.join(&file_name);
+                            if !candidate.exists() {
+                                break candidate;
+                            }
+                            suffix += 1;
                         };
-                        let candidate = base_dir.join(&file_name);
-                        if !candidate.exists() {
-                            break candidate;
-                        }
-                        suffix += 1;
-                    };
-                    let mut tmp =
-                        tempfile::NamedTempFile::new_in(&base_dir).map_err(|e| e.to_string())?;
-                    use std::io::Write;
-                    tmp.write_all(&bytes).map_err(|e| e.to_string())?;
-                    tmp.persist_noclobber(&target)
-                        .map_err(|e| e.error.to_string())?;
-                    let rel = target
-                        .strip_prefix(vault_root)
-                        .map_err(|e| e.to_string())?
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    rustidian_protocol::VaultPath::new(rel).map_err(|e| e.to_string())
+                        let mut tmp = tempfile::NamedTempFile::new_in(&base_dir)
+                            .map_err(|e| e.to_string())?;
+                        use std::io::Write;
+                        tmp.write_all(&bytes).map_err(|e| e.to_string())?;
+                        tmp.persist_noclobber(&target)
+                            .map_err(|e| e.error.to_string())?;
+                        let rel = target
+                            .strip_prefix(vault_root)
+                            .map_err(|e| e.to_string())?
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        rustidian_protocol::VaultPath::new(rel).map_err(|e| e.to_string())
+                    }
                 })();
                 Some(PluginHostResponse::Exported { request_id, result })
             }

@@ -1,9 +1,11 @@
 //! Standalone pages belong in the browser; explicit source tabs still restore normally.
 use super::NotesApp;
 use eframe::egui;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::mpsc::{Receiver, TryRecvError},
 };
 
 #[derive(Default)]
@@ -12,6 +14,12 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    #[cfg(target_arch = "wasm32")]
+    fn open(&mut self, _path: PathBuf, _ctx: &egui::Context) -> Result<(), String> {
+        Err("Opening local HTML files in an external browser is not supported on the web.".into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) -> Result<(), String> {
         let wake = ctx.clone();
         let (sender, receiver) = mpsc::channel();

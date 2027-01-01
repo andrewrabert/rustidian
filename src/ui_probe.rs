@@ -1,6 +1,8 @@
 //! Optional control bounds for native GUI tests; inactive in ordinary runs.
 use eframe::egui;
-use std::{collections::BTreeMap, path::PathBuf, sync::OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
+use std::{collections::BTreeMap, path::PathBuf};
 
 type Bounds = BTreeMap<String, [f32; 4]>;
 
@@ -11,6 +13,12 @@ fn qualified(prefix: Option<String>, name: String) -> String {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn destination() -> Option<&'static PathBuf> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn destination() -> Option<&'static PathBuf> {
     static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     PATH.get_or_init(|| {
@@ -77,7 +85,13 @@ pub fn metric(ctx: &egui::Context, name: &str, value: f32) {
 
 /// Append this frame's `ui` time to `RUSTIDIAN_FRAME_LOG`, independent of the
 /// probe, whose own bookkeeping would distort the timings.
-pub fn frame_time(ctx: &egui::Context, started: std::time::Instant) {
+#[cfg(target_arch = "wasm32")]
+pub fn frame_time(_ctx: &egui::Context, _started: web_time::Instant) {}
+
+/// Append this frame's `ui` time to `RUSTIDIAN_FRAME_LOG`, independent of the
+/// probe, whose own bookkeeping would distort the timings.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn frame_time(ctx: &egui::Context, started: web_time::Instant) {
     use std::io::Write;
     static LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
     let Some(path) = LOG
@@ -90,8 +104,8 @@ pub fn frame_time(ctx: &egui::Context, started: std::time::Instant) {
         "{} {} {}\n",
         ctx.cumulative_pass_nr(),
         started.elapsed().as_micros(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis())
     );
     let _ = std::fs::OpenOptions::new()
@@ -114,6 +128,10 @@ pub fn append(ctx: &egui::Context, controls: &Bounds) {
     });
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn flush(_ctx: &egui::Context) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn flush(ctx: &egui::Context) {
     let Some(path) = destination() else {
         return;

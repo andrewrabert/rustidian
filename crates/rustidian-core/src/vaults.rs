@@ -1,9 +1,8 @@
 //! The vault chooser's list lives outside the notes it opens.
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Write,
-    path::{Component, Path, PathBuf},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Stored {
@@ -181,6 +180,12 @@ fn read_default(file: &Path) -> Option<PathBuf> {
     folder(Path::new(line)).ok()
 }
 
+#[cfg(target_arch = "wasm32")]
+fn write_default(_file: &Path, _root: &Path) -> Result<(), String> {
+    Err("Local vault persistence is not supported in the browser.".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn write_default(file: &Path, root: &Path) -> Result<(), String> {
     let text = format!("{}\n", root.display());
     if std::fs::read_to_string(file).is_ok_and(|current| current == text) {
@@ -442,6 +447,13 @@ impl Vaults {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn write(&mut self, stored: Stored) -> Result<(), String> {
+        self.stored = stored;
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn write(&mut self, stored: Stored) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())?;
         let parent = self

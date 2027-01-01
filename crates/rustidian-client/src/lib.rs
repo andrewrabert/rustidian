@@ -7,14 +7,13 @@ pub mod error;
 #[cfg(feature = "local")]
 pub mod local;
 pub mod registry;
-#[cfg(feature = "remote")]
+#[cfg(any(feature = "remote", feature = "web"))]
 pub mod remote;
 pub mod traits;
 
-pub use credentials::{
-    CredentialStore, EncryptedFileCredentialStore, MemoryCredentialStore, SecretString,
-    StoredCredential,
-};
+#[cfg(not(target_arch = "wasm32"))]
+pub use credentials::EncryptedFileCredentialStore;
+pub use credentials::{CredentialStore, MemoryCredentialStore, SecretString, StoredCredential};
 pub use error::ClientError;
 #[cfg(feature = "local")]
 pub use local::LocalClient;
@@ -22,7 +21,7 @@ pub use registry::{
     ClientRegistry, DefaultVaultTarget, ServerProfile, ServerTransport, ValidatedServerUrl,
     VaultsRegistryV2, validate_server_url,
 };
-#[cfg(feature = "remote")]
+#[cfg(any(feature = "remote", feature = "web"))]
 pub use remote::{RemoteClient, RemoteClientConfig};
 pub use rustidian_core::snapshot::{NoteEntry, VaultSnapshot};
 pub use rustidian_protocol;

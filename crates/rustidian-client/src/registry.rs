@@ -8,12 +8,9 @@ use crate::error::ClientError;
 use chrono::{DateTime, Utc};
 use rustidian_protocol::{AuthMode, ProblemDetails, ServerId, VaultId};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    io::Write,
-    net::IpAddr,
-    path::{Path, PathBuf},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs, io::Write, path::Path};
+use std::{net::IpAddr, path::PathBuf};
 use url::Url;
 
 /// Underlying network/IPC transport kind for a configured server URL.
@@ -252,15 +249,26 @@ impl ClientRegistry {
         self.data_dir.join("vaults.json")
     }
 
-    /// Loads all saved server profiles from `servers.json`.
+    /// Loads all saved server profiles from `servers.json` (or browser `localStorage` on `wasm32`).
     pub fn list_servers(&self) -> Result<Vec<ServerProfile>, ClientError> {
-        let path = self.servers_path();
-        if !path.exists() {
-            return Ok(Vec::new());
+        #[cfg(target_arch = "wasm32")]
+        {
+            let Some(raw) = web_storage_get(WEB_SERVERS_KEY) else {
+                return Ok(Vec::new());
+            };
+            let file: ServersFile = serde_json::from_str(&raw)?;
+            Ok(file.servers)
         }
-        let bytes = fs::read(&path)?;
-        let file: ServersFile = serde_json::from_slice(&bytes)?;
-        Ok(file.servers)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = self.servers_path();
+            if !path.exists() {
+                return Ok(Vec::new());
+            }
+            let bytes = fs::read(&path)?;
+            let file: ServersFile = serde_json::from_slice(&bytes)?;
+            Ok(file.servers)
+        }
     }
 
     /// Adds or updates a validated server profile in `servers.json`.
@@ -300,22 +308,44 @@ impl ClientRegistry {
             version: 1,
             servers: servers.to_vec(),
         };
-        let bytes = serde_json::to_vec_pretty(&file)?;
-        atomic_write_json(&self.servers_path(), &bytes)
+        #[cfg(target_arch = "wasm32")]
+        {
+            let json = serde_json::to_string(&file)?;
+            web_storage_set(WEB_SERVERS_KEY, &json)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let bytes = serde_json::to_vec_pretty(&file)?;
+            atomic_write_json(&self.servers_path(), &bytes)
+        }
     }
 
     /// Reads `vaults.json`, transparently migrating v1 formats (a bare JSON array of
     /// local paths or `{ "recent": [...], "default": "..." }`) into [`VaultsRegistryV2`].
     pub fn load_vaults(&self) -> Result<VaultsRegistryV2, ClientError> {
-        let path = self.vaults_path();
-        if !path.exists() {
-            return Ok(VaultsRegistryV2 {
-                version: 2,
-                local_roots: Vec::new(),
-                default_vault: None,
-            });
-        }
-        let bytes = fs::read(&path)?;
+        #[cfg(target_arch = "wasm32")]
+        let bytes = match web_storage_get(WEB_VAULTS_KEY) {
+            Some(raw) => raw.into_bytes(),
+            None => {
+                return Ok(VaultsRegistryV2 {
+                    version: 2,
+                    local_roots: Vec::new(),
+                    default_vault: None,
+                });
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = {
+            let path = self.vaults_path();
+            if !path.exists() {
+                return Ok(VaultsRegistryV2 {
+                    version: 2,
+                    local_roots: Vec::new(),
+                    default_vault: None,
+                });
+            }
+            fs::read(&path)?
+        };
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         if let Ok(v2) = serde_json::from_value::<VaultsRegistryV2>(value.clone())
             && v2.version >= 2
@@ -366,11 +396,43 @@ impl ClientRegistry {
     /// Saves `vaults.json` in v2 format atomically.
     pub fn save_vaults(&self, mut registry: VaultsRegistryV2) -> Result<(), ClientError> {
         registry.version = 2;
-        let bytes = serde_json::to_vec_pretty(&registry)?;
-        atomic_write_json(&self.vaults_path(), &bytes)
+        #[cfg(target_arch = "wasm32")]
+        {
+            let json = serde_json::to_string(&registry)?;
+            web_storage_set(WEB_VAULTS_KEY, &json)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let bytes = serde_json::to_vec_pretty(&registry)?;
+            atomic_write_json(&self.vaults_path(), &bytes)
+        }
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+const WEB_SERVERS_KEY: &str = "rustidian.servers.v1";
+
+#[cfg(target_arch = "wasm32")]
+const WEB_VAULTS_KEY: &str = "rustidian.vaults.v2";
+
+#[cfg(target_arch = "wasm32")]
+fn web_storage_get(key: &str) -> Option<String> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_storage_set(key: &str, value: &str) -> Result<(), ClientError> {
+    let storage = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .ok_or_else(|| ClientError::Io("Browser localStorage is unavailable.".into()))?;
+    storage
+        .set_item(key, value)
+        .map_err(|_| ClientError::Io("Failed to persist registry to browser localStorage.".into()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn atomic_write_json(target: &Path, bytes: &[u8]) -> Result<(), ClientError> {
     let parent = target
         .parent()

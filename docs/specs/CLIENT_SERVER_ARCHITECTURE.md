@@ -67,7 +67,7 @@ Rustidian supports three deployment topologies using the exact same `rustidian-c
 
 ### Mode 3: Remote Server
 
-- **Process model**: `rustidian-server` runs on a remote host behind TLS/HTTPS (direct rustls or reverse proxy), configured in either:
+- **Process model**: `rustidian-server` runs on a remote host behind TLS/HTTPS (direct rustls or reverse proxy). CORS headers and browser `OPTIONS` preflight handling are explicitly the responsibility of the reverse proxy, not `rustidian-server`. Configured in either:
   - **Built-in OAuth 2.1 mode** (`auth_mode = oauth2-embedded`, with OAuth 2.1 AS/RS, PKCE, Dynamic Client Registration/CIMD, Personal Access Tokens, single- or multi-user accounts, RBAC roles, per-vault ACL grants, and audit log), or
   - **External IdP mode** (`auth_mode = oauth2-external`, delegating OAuth 2.1/OIDC sign-in to an external identity provider while supporting Personal Access Tokens, RBAC roles, per-vault ACL grants, and audit log).
 - **Clients**: Desktop GUI, Android GUI, `rustidian-cli`, and remote MCP clients (Claude, ChatGPT, custom agents) all connect over HTTPS/WSS (`/v1/*`, `/v1/vaults/{vault_id}/collab/ws`, and `/mcp`).

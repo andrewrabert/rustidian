@@ -100,7 +100,8 @@ fn section(source: &str, fragment: &str) -> Option<Range<usize>> {
 fn resolve_outside(from: &Path, target: &str) -> Option<(PathBuf, String)> {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use web_time::Instant;
     type Found = Option<(PathBuf, String)>;
     type Cache = HashMap<(PathBuf, String), (Instant, Found)>;
     static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);

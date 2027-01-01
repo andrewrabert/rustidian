@@ -1,11 +1,15 @@
 use crate::theme;
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 use crate::theme::Icon;
-#[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")),
+    test
+))]
 use eframe::egui::PointerButton;
 use eframe::egui::{self, ViewportCommand};
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 use eframe::egui::{Align, Color32, FontId, Layout, Sense};
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// Leave Rustidian's exact Ctrl+Q as the only quit key. egui's built-in one
@@ -228,23 +232,30 @@ mod wayland {
     delegate_noop!(Activation: XdgActivationV1);
 }
 
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 /// The write end of the pipe that wakes the signal thread.
 static SIGNAL_PIPE: AtomicI32 = AtomicI32::new(-1);
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 /// The process that installed the handler. A child forked to start a helper
 /// runs the handler too until its program starts; it must not close this window.
 static SIGNAL_OWNER: AtomicI32 = AtomicI32::new(0);
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 /// The signal the window has not yet acted on.
 static SIGNALLED: AtomicI32 = AtomicI32::new(0);
 
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 const SIG_DFL: usize = 0;
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 const SIG_IGN: usize = 1;
 
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 unsafe extern "C" {
     /// libc's `signal`; std already links libc.
     #[link_name = "signal"]
     fn set_disposition(signal: i32, handler: usize) -> usize;
 }
 
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 extern "C" fn on_signal(signal: i32) {
     // Only async-signal-safe calls here: getpid and write.
     if rustix::process::getpid().as_raw_nonzero().get() != SIGNAL_OWNER.load(Ordering::Relaxed) {
@@ -263,10 +274,10 @@ extern "C" fn on_signal(signal: i32) {
 /// second signal, or a window still open five
 /// seconds later, ends the process the way the signal would have. Signals
 /// the launch ignored (nohup, a background job) stay ignored.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_arch = "wasm32"))]
 pub fn close_on_signals(_ctx: egui::Context) {}
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub fn close_on_signals(ctx: egui::Context) {
     use rustix::process::Signal;
     use std::io::Read as _;
@@ -320,6 +331,13 @@ pub fn close_on_signals(ctx: egui::Context) {
 }
 
 /// The signal that asked the window to close, once.
+#[cfg(any(target_os = "android", target_arch = "wasm32"))]
+pub fn take_signal() -> Option<&'static str> {
+    None
+}
+
+/// The signal that asked the window to close, once.
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub fn take_signal() -> Option<&'static str> {
     use rustix::process::Signal;
     let number = SIGNALLED.swap(0, Ordering::Relaxed);
@@ -334,7 +352,7 @@ pub fn take_signal() -> Option<&'static str> {
 
 /// The File menu's shortcut hint, formatted for this platform and the user's
 /// current binding.
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 fn menu_shortcut(ctx: &egui::Context, name: &str, default: &str) -> String {
     rustidian::commands::ALL
         .iter()
@@ -345,7 +363,7 @@ fn menu_shortcut(ctx: &egui::Context, name: &str, default: &str) -> String {
 
 /// Keep window controls in the native app so hover feedback matches every other control.
 /// macOS uses the native window frame instead, and Android runs full-window without desktop chrome.
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 pub fn title_bar(
     ui: &mut egui::Ui,
     title: &str,
@@ -479,7 +497,7 @@ pub fn title_bar(
     action
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 fn control(ui: &mut egui::Ui, icon: Icon, label: &str, close: bool) -> egui::Response {
     // Not focusable: Tab, Space and Enter must never press a window button.
     let (rect, response) = ui.allocate_exact_size(egui::vec2(34.0, 28.0), Sense::CLICK);
@@ -505,7 +523,7 @@ fn control(ui: &mut egui::Ui, icon: Icon, label: &str, close: bool) -> egui::Res
     response.on_hover_text(label)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
 fn resize_edges(ui: &egui::Ui) {
     use egui::{CursorIcon, ResizeDirection};
     let (position, pressed, locked) = ui.input(|input| {

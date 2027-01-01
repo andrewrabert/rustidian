@@ -90,10 +90,6 @@ struct ServeArgs {
     #[arg(long, env = "RUSTIDIAN_EXTERNAL_IDP_JWKS_URI")]
     external_idp_jwks_uri: Option<String>,
 
-    /// Allowed browser `Origin` entries for CORS and WebSocket/MCP upgrades.
-    #[arg(long = "allowed-origin")]
-    allowed_origins: Vec<String>,
-
     /// Bootstrap initial owner account as `<username>:<password>` (idempotent).
     #[arg(long, env = "RUSTIDIAN_BOOTSTRAP_OWNER", value_name = "USER:PASS")]
     bootstrap_owner: Option<String>,
@@ -101,6 +97,11 @@ struct ServeArgs {
     /// Write a freshly generated bootstrap owner PAT to this file (`0600`) on first startup.
     #[arg(long, env = "RUSTIDIAN_BOOTSTRAP_OWNER_PAT_FILE")]
     bootstrap_owner_pat_file: Option<PathBuf>,
+
+    /// Optional directory containing the built WASM web UI (`dist/`) to serve at `/`.
+    /// Defaults to `./dist` if `./dist/index.html` exists.
+    #[arg(long, env = "RUSTIDIAN_WEB_DIR")]
+    web_dir: Option<PathBuf>,
 }
 
 fn parse_vault_spec(spec: &str) -> Result<(String, PathBuf), String> {
@@ -196,9 +197,12 @@ async fn main() {
     config.allow_unauthenticated_remote = args.allow_unauthenticated_remote;
     config.external_idp_issuer = args.external_idp_issuer;
     config.external_idp_jwks_uri = args.external_idp_jwks_uri;
-    config.allowed_origins = args.allowed_origins;
     config.bootstrap_owner = bootstrap_owner;
     config.bootstrap_owner_pat_file = args.bootstrap_owner_pat_file;
+    config.web_dir = args.web_dir.or_else(|| {
+        let candidate = PathBuf::from("dist");
+        candidate.join("index.html").is_file().then_some(candidate)
+    });
 
     if let Err(err) = rustidian_server::serve(config).await {
         eprintln!("rustidian-server error: {err}");

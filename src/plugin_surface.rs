@@ -1,13 +1,11 @@
 //! Host renderer and bounded process supervision for external native surfaces.
-use crate::plugin_protocol::{self, Frame, Painted, PluginHostRequest, VERSION};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_protocol;
+use crate::plugin_protocol::{Frame, Painted, PluginHostRequest, VERSION};
 use eframe::egui;
-use std::{
-    collections::HashMap,
-    path::Path,
-    process::{Child, Command, Stdio},
-    sync::mpsc,
-    time::Duration,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::process::{Command, Stdio};
+use std::{collections::HashMap, path::Path, process::Child, sync::mpsc, time::Duration};
 
 struct Process {
     _wake: crate::plugin_repaint::Wake,
@@ -22,11 +20,11 @@ impl Drop for Process {
             // Closing stdin lets the plugin release its terminals and jobs.
             // Reap away from the UI, with a deadline for a stuck plugin.
             std::thread::spawn(move || {
-                let deadline = std::time::Instant::now() + Duration::from_secs(4);
+                let deadline = web_time::Instant::now() + Duration::from_secs(4);
                 loop {
                     match child.try_wait() {
                         Ok(Some(_)) => return,
-                        Ok(None) if std::time::Instant::now() < deadline => {
+                        Ok(None) if web_time::Instant::now() < deadline => {
                             std::thread::sleep(Duration::from_millis(10))
                         }
                         _ => {
@@ -40,6 +38,14 @@ impl Drop for Process {
         }
     }
 }
+#[cfg(target_arch = "wasm32")]
+impl Process {
+    fn start(_executable: &Path, _ctx: &egui::Context) -> Result<Self, String> {
+        Err("Native plugins are not supported in the browser.".into())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Process {
     fn start(executable: &Path, ctx: &egui::Context) -> Result<Self, String> {
         let wake = crate::plugin_repaint::Wake::new(ctx)?;

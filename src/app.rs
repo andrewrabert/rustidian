@@ -31,15 +31,18 @@ use rustidian::commands::Scope;
 use rustidian::tab::{ClosedTab, Destination, Tab, View};
 use rustidian::vault::{Document, Vault, outgoing_links};
 use rustidian::vault_ext::DocumentExt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, PoisonError};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 fn rename_stem_selection(text: &str) -> (usize, usize) {
     let start_byte = text.rfind('/').map_or(0, |index| index + 1);
@@ -179,6 +182,7 @@ struct PreparedVault {
     tree: Tree,
     files: rustidian::search::FileMatcher,
     /// A new watcher, or `None` when the current one was updated in place.
+    #[cfg(not(target_arch = "wasm32"))]
     monitoring: Option<Monitoring>,
     /// Folders gained watches after the scan.
     watched: bool,
@@ -214,8 +218,10 @@ const ATTENTION_DELAY: Duration = Duration::from_millis(1500);
 /// One unreadable folder trips the indexer, the watcher and history together: one notice.
 const FOLDER_ACCESS: &str = "folder-access";
 
+#[cfg(not(target_arch = "wasm32"))]
 type SharedWatch = Arc<Mutex<rustidian::watcher::Watch>>;
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Monitoring {
     watcher: Option<SharedWatch>,
     events: Receiver<notify::Result<notify::Event>>,
@@ -304,7 +310,9 @@ pub struct NotesApp {
     /// behind the window being typed in; it then asks for attention, so
     /// "Rustidian is ready" appears instead of nothing.
     attention_check: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
     watcher: Option<SharedWatch>,
+    #[cfg(not(target_arch = "wasm32"))]
     watch_events: Option<Receiver<notify::Result<notify::Event>>>,
     watch_overflow: Arc<AtomicBool>,
     refresh_due: Option<Instant>,
@@ -334,6 +342,7 @@ pub struct NotesApp {
     refresh_pending: bool,
     /// Root of the vault the installed watcher belongs to, so a refresh never
     /// reuses another vault's watcher.
+    #[cfg(not(target_arch = "wasm32"))]
     watcher_root: Option<PathBuf>,
     /// Tab state at a listing install whose automatic open failed; the content
     /// index fallback opens the first readable note only if the state is
@@ -387,6 +396,7 @@ pub struct NotesApp {
     pub(crate) recovery_config: rustidian::recovery::Config,
     recovery_history: Option<rustidian::recovery::History>,
     recovery_recorder: Option<rustidian::recovery_capture::Recorder>,
+    #[cfg(not(target_arch = "wasm32"))]
     closing_recorders: Vec<std::thread::JoinHandle<()>>,
     recovery_revisions: std::collections::HashMap<PathBuf, u64>,
     recovery_changed_paths: std::collections::HashSet<PathBuf>,
@@ -479,7 +489,7 @@ impl NotesApp {
         theme::install_fonts(&cc.egui_ctx);
         theme::install_icons(&cc.egui_ctx);
         let removed_plugins = crate::plugin_settings::removed_plugins();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         let plugins = crate::plugins::PluginHost::built_in(
             &removed_plugins,
             &crate::plugin_settings::disabled_plugins(),
@@ -488,7 +498,7 @@ impl NotesApp {
             eprintln!("A built-in feature plugin did not start: {error}");
             Default::default()
         });
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
         let plugins = crate::plugins::PluginHost::default();
         crate::syntax::prepare();
         // A macOS URL link can arrive before the window is created; open its
@@ -616,7 +626,9 @@ impl NotesApp {
             #[cfg(all(feature = "android", target_os = "android"))]
             android_screen: None,
             attention_check: Some(Instant::now() + ATTENTION_DELAY),
+            #[cfg(not(target_arch = "wasm32"))]
             watcher: None,
+            #[cfg(not(target_arch = "wasm32"))]
             watch_events: None,
             watch_overflow: Arc::default(),
             refresh_due: None,
@@ -634,6 +646,7 @@ impl NotesApp {
             vault_mode: VaultOpenMode::default(),
             index_spawn_retried: false,
             refresh_pending: false,
+            #[cfg(not(target_arch = "wasm32"))]
             watcher_root: None,
             initial_open_fallback: None,
             find: Default::default(),
@@ -678,6 +691,7 @@ impl NotesApp {
             recovery_config: Default::default(),
             recovery_history: None,
             recovery_recorder: None,
+            #[cfg(not(target_arch = "wasm32"))]
             closing_recorders: Vec::new(),
             recovery_revisions: Default::default(),
             recovery_changed_paths: Default::default(),
@@ -712,6 +726,219 @@ impl NotesApp {
         });
         crate::phase_log::mark("app_new_done");
         app
+    }
+
+    /// Starts Rustidian in the browser (`wasm32-unknown-unknown`) with an in-memory
+    /// Welcome vault and immediate access to the Server & Vault Switcher.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new_web(
+        cc: &eframe::CreationContext<'_>,
+        started: Instant,
+        initial_server_url: Option<String>,
+    ) -> Self {
+        let palette = theme::palette::app_wide();
+        let appearance = theme::palette::app_wide_appearance();
+        theme::palette::select(&cc.egui_ctx, palette);
+        theme::apply_appearance(&cc.egui_ctx, appearance);
+        crate::window::disable_builtin_quit(&cc.egui_ctx);
+        theme::install_fonts(&cc.egui_ctx);
+        theme::install_icons(&cc.egui_ctx);
+        crate::syntax::prepare();
+
+        let mut client_bridge = crate::client_bridge::ClientBridge::new();
+        client_bridge.set_repaint_ctx(cc.egui_ctx.clone());
+        client_bridge.send(crate::client_bridge::BridgeCommand::LoadRegistry);
+
+        let welcome_path = PathBuf::from("Welcome.md");
+        let welcome_text = concat!(
+            "# Welcome to Rustidian Web\n\n",
+            "Connect to a Rustidian server to browse, edit, search, and collaborate on your Markdown vaults right in the browser.\n\n",
+            "## Getting started\n\n",
+            "- Open the **Server & Vault Switcher** from the left ribbon (or press `Ctrl+Shift+O`) to add a Rustidian server.\n",
+            "- Sign in with a **Personal Access Token (PAT)** when authentication is enabled, or connect directly to a local/LAN server.\n",
+            "- Pass `?server=https://your-server.example` in the page URL to pre-fill and probe a server automatically.\n\n",
+            "## Try editing right here\n\n",
+            "- Live Preview, Reading View, Source Mode, and Split View\n",
+            "- Inline math $E = mc^2$ and display blocks:\n\n",
+            "$$\n\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n$$\n\n",
+            "- Graph View, syntax-highlighted code blocks, callouts, tables, and Dataview queries.\n"
+        );
+        let identity = rustidian_protocol::VaultIdentity {
+            id: rustidian_protocol::VaultId::new("web-welcome"),
+            name: "Rustidian Web".into(),
+            server_id: rustidian_protocol::ServerId::new("web"),
+            capabilities: rustidian_protocol::VaultCapabilities {
+                guest_files: false,
+                reveal_in_file_manager: false,
+                local_trash_restore: false,
+                external_html_browser: false,
+                native_plugins: false,
+                elsewhere_scan: false,
+                multi_user: false,
+                auth_mode: rustidian_protocol::AuthMode::None,
+                realtime_events: false,
+                realtime_collab: false,
+                advisory_locks: false,
+                recovery_history: false,
+                can_write: false,
+                can_admin: false,
+            },
+        };
+        let note_path = rustidian_protocol::VaultPath::new("Welcome.md").expect("valid path");
+        let entry = Arc::new(rustidian::snapshot::NoteEntry::new(
+            note_path,
+            None,
+            Some(Arc::<str>::from(welcome_text)),
+            Arc::from([]),
+            Arc::from([]),
+            rustidian_protocol::NodeTimestamps::default(),
+        ));
+        let snapshot = rustidian::snapshot::VaultSnapshot::from_parts(
+            identity,
+            0,
+            true,
+            vec![entry],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            std::collections::HashMap::new(),
+            Vec::new(),
+        );
+        let vault = Vault::from_snapshot(&snapshot);
+        let tree = Tree::from_vault(&vault);
+        let files = rustidian::search::FileMatcher::from_vault(&vault);
+        let tab = Tab::new(Document::provisional(welcome_path, welcome_text.to_owned()));
+
+        let mut vault_manager = crate::vault_manager::Manager::default();
+        if let Some(url) = initial_server_url {
+            vault_manager.prefill_and_probe_server(url, &mut client_bridge);
+        } else {
+            vault_manager.open = true;
+        }
+
+        Self {
+            vault: Some(vault),
+            tree,
+            tabs: vec![tab],
+            closed_tabs: Vec::new(),
+            deletions: Default::default(),
+            active: 0,
+            search: String::new(),
+            search_cache: Default::default(),
+            storage: Default::default(),
+            searching: false,
+            search_focus: false,
+            search_selected: 0,
+            show_left: true,
+            show_right: false,
+            dark: cc.egui_ctx.theme() == egui::Theme::Dark,
+            plugins: crate::plugins::PluginHost::default(),
+            removed_plugins: Vec::new(),
+            page_pan: Default::default(),
+            selection_scroll: None,
+            appearance,
+            system_theme: Default::default(),
+            palette,
+            cache: CommonMarkCache::default(),
+            dialog: None,
+            dialog_input: String::new(),
+            confirm_trash: true,
+            dialog_skip_trash: false,
+            dialog_path: None,
+            dialog_focus: false,
+            dialog_instance: 0,
+            dialog_stem_selected: false,
+            dialog_selected: 0,
+            settings_page: Default::default(),
+            files,
+            elsewhere: None,
+            open_history: Default::default(),
+            open_history_version: 0,
+            pending: None,
+            error: None,
+            status: "Connect to a server to open a remote vault".into(),
+            allow_close: false,
+            started,
+            first_frame: false,
+            window_title: String::new(),
+            ctx: cc.egui_ctx.clone(),
+            loading: None,
+            rename_job: None,
+            rename_input: None,
+            attention_check: None,
+            watch_overflow: Arc::default(),
+            refresh_due: None,
+            refresh_paths: Default::default(),
+            refresh_required: false,
+            loading_root: None,
+            vault_listed: false,
+            listed: None,
+            provisional: None,
+            open: VaultOpenMode::default(),
+            vault_mode: VaultOpenMode::default(),
+            index_spawn_retried: false,
+            refresh_pending: false,
+            initial_open_fallback: None,
+            find: Default::default(),
+            editor: Default::default(),
+            title: Default::default(),
+            pending_anchor: None,
+            new_tab_gesture: false,
+            properties: Default::default(),
+            sort_descending: false,
+            custom_order: false,
+            explorer_order: Default::default(),
+            folder_toggle: Default::default(),
+            any_folder_open: false,
+            reveal_folder: None,
+            revealed_note: None,
+            reset_tree_scroll: false,
+            bookmarks: Default::default(),
+            show_bookmarks: false,
+            right_tab: 0,
+            ui_zoom: 1.0,
+            document_font_size: theme::DEFAULT_DOCUMENT_FONT_SIZE,
+            fonts: Default::default(),
+            missing_fonts: Vec::new(),
+            editor_preferences: Default::default(),
+            autosave_enabled: true,
+            autosave: Default::default(),
+            vault_manager,
+            saved_default_vault: None,
+            env_default_vault: None,
+            plugin_import: Default::default(),
+            open_picker: Default::default(),
+            reveal_result: None,
+            html_browser: Default::default(),
+            note_aids: Default::default(),
+            home_note: String::new(),
+            home_note_vault: None,
+            template_source: None,
+            template_choices: Err(String::new()),
+            workspace_manager: Default::default(),
+            sidebar_widths: [300.0, 234.0],
+            restore_sidebars: [false; 2],
+            recovery_config: Default::default(),
+            recovery_history: None,
+            recovery_recorder: None,
+            recovery_revisions: Default::default(),
+            recovery_changed_paths: Default::default(),
+            recovery_index_paths: Default::default(),
+            recovery_saved: Default::default(),
+            recovery_manager: Default::default(),
+            file_move: Default::default(),
+            page_preview: Default::default(),
+            graph: Default::default(),
+            always_update_links: false,
+            client_bridge,
+            account_ui: Default::default(),
+            admin_ui: Default::default(),
+            collab_ui: Default::default(),
+            client_repaint_set: true,
+            remote_note_revisions: Default::default(),
+            remote_saving_paths: Default::default(),
+            follow_scroll_y: None,
+        }
     }
 
     fn view(&self) -> View {
@@ -1259,7 +1486,9 @@ impl NotesApp {
             .map(|vault| vault.notes.clone())
             .unwrap_or_default();
         let overflow_signal = Arc::downgrade(&self.watch_overflow);
+        #[cfg(not(target_arch = "wasm32"))]
         let watcher_matches = self.watcher_root.as_deref() == Some(root.as_path());
+        #[cfg(not(target_arch = "wasm32"))]
         let current_watch = refreshing
             .and_then(|_| self.watcher.clone())
             .filter(|_| watcher_matches);
@@ -1383,17 +1612,82 @@ impl NotesApp {
                     }
                     let files = rustidian::search::FileMatcher::from_vault(&vault);
                     crate::phase_log::mark("index_matcher_built");
-                    let update = |watch: &mut rustidian::watcher::Watch| {
-                        watch.update(&vault.folders, || cancelled.load(Ordering::Relaxed))
-                    };
-                    if let Some(watch) = current_watch {
-                        let update =
-                            update(&mut watch.lock().unwrap_or_else(PoisonError::into_inner));
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        Ok(PreparedVault {
+                            refreshed,
+                            watched: false,
+                            watch_warning: None,
+                            vault,
+                            tree,
+                            files,
+                        })
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let update = |watch: &mut rustidian::watcher::Watch| {
+                            watch.update(&vault.folders, || cancelled.load(Ordering::Relaxed))
+                        };
+                        if let Some(watch) = current_watch {
+                            let update =
+                                update(&mut watch.lock().unwrap_or_else(PoisonError::into_inner));
+                            crate::phase_log::mark(&format!(
+                                "index_watcher_ready {}",
+                                if update.is_ok() { "ok" } else { "error" }
+                            ));
+                            return Ok(PreparedVault {
+                                refreshed,
+                                watched: matches!(update, Ok(true)),
+                                watch_warning: update
+                                    .err()
+                                    .map(|error| rustidian::watcher::describe(&error)),
+                                vault,
+                                tree,
+                                files,
+                                monitoring: None,
+                            });
+                        }
+                        let (events_sender, events) = mpsc::sync_channel(256);
+                        let overflow = Arc::new(AtomicBool::new(false));
+                        let handler_overflow = overflow.clone();
+                        let handler_ctx = ctx.clone();
+                        let watch_root = vault.root.clone();
+                        let watcher = rustidian::watcher::Watch::new(
+                            &vault.root,
+                            move |event: notify::Result<notify::Event>| {
+                                if let Ok(event) = &event
+                                    && (!(event.kind.is_modify()
+                                        || event.kind.is_create()
+                                        || event.kind.is_remove())
+                                        || !event.paths.iter().any(|path| {
+                                            path.strip_prefix(&watch_root).is_ok_and(|relative| {
+                                                !rustidian::vault::is_ignored_path(relative)
+                                            })
+                                        }))
+                                {
+                                    return;
+                                }
+                                if matches!(
+                                    events_sender.try_send(event),
+                                    Err(mpsc::TrySendError::Full(_))
+                                ) {
+                                    handler_overflow.store(true, Ordering::Relaxed);
+                                }
+                                handler_ctx.request_repaint();
+                            },
+                        );
+                        let (watcher, update) = match watcher {
+                            Ok(mut watch) => {
+                                let update = update(&mut watch);
+                                (Some(Arc::new(Mutex::new(watch))), update)
+                            }
+                            Err(error) => (None, Err(error)),
+                        };
                         crate::phase_log::mark(&format!(
                             "index_watcher_ready {}",
                             if update.is_ok() { "ok" } else { "error" }
                         ));
-                        return Ok(PreparedVault {
+                        Ok(PreparedVault {
                             refreshed,
                             watched: matches!(update, Ok(true)),
                             watch_warning: update
@@ -1402,64 +1696,13 @@ impl NotesApp {
                             vault,
                             tree,
                             files,
-                            monitoring: None,
-                        });
+                            monitoring: Some(Monitoring {
+                                watcher,
+                                events,
+                                overflow,
+                            }),
+                        })
                     }
-                    let (events_sender, events) = mpsc::sync_channel(256);
-                    let overflow = Arc::new(AtomicBool::new(false));
-                    let handler_overflow = overflow.clone();
-                    let handler_ctx = ctx.clone();
-                    let watch_root = vault.root.clone();
-                    let watcher = rustidian::watcher::Watch::new(
-                        &vault.root,
-                        move |event: notify::Result<notify::Event>| {
-                            if let Ok(event) = &event
-                                && (!(event.kind.is_modify()
-                                    || event.kind.is_create()
-                                    || event.kind.is_remove())
-                                    || !event.paths.iter().any(|path| {
-                                        path.strip_prefix(&watch_root).is_ok_and(|relative| {
-                                            !rustidian::vault::is_ignored_path(relative)
-                                        })
-                                    }))
-                            {
-                                return;
-                            }
-                            if matches!(
-                                events_sender.try_send(event),
-                                Err(mpsc::TrySendError::Full(_))
-                            ) {
-                                handler_overflow.store(true, Ordering::Relaxed);
-                            }
-                            handler_ctx.request_repaint();
-                        },
-                    );
-                    let (watcher, update) = match watcher {
-                        Ok(mut watch) => {
-                            let update = update(&mut watch);
-                            (Some(Arc::new(Mutex::new(watch))), update)
-                        }
-                        Err(error) => (None, Err(error)),
-                    };
-                    crate::phase_log::mark(&format!(
-                        "index_watcher_ready {}",
-                        if update.is_ok() { "ok" } else { "error" }
-                    ));
-                    Ok(PreparedVault {
-                        refreshed,
-                        watched: matches!(update, Ok(true)),
-                        watch_warning: update
-                            .err()
-                            .map(|error| rustidian::watcher::describe(&error)),
-                        vault,
-                        tree,
-                        files,
-                        monitoring: Some(Monitoring {
-                            watcher,
-                            events,
-                            overflow,
-                        }),
-                    })
                 };
                 match prepare() {
                     Ok(prepared) => {
@@ -1471,10 +1714,13 @@ impl NotesApp {
                         // a content change, so the watcher may never signal it.
                         let busy = prepared.vault.busy_notes().to_vec();
                         let refresh_scheduled = listing || prepared.watched;
+                        #[cfg(not(target_arch = "wasm32"))]
                         let signal = prepared
                             .monitoring
                             .as_ref()
                             .map_or(overflow_signal, |monitor| Arc::downgrade(&monitor.overflow));
+                        #[cfg(target_arch = "wasm32")]
+                        let signal = overflow_signal;
                         if sender.send(Ok(IndexEvent::Ready(prepared))).is_err() {
                             return;
                         }
@@ -1597,7 +1843,9 @@ impl NotesApp {
             self.refresh_required = true;
             self.refresh_due = Some(Instant::now() + Duration::from_millis(150));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let mut renamed = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(events) = &self.watch_events {
             for _ in 0..256 {
                 let Ok(event) = events.try_recv() else {
@@ -1677,6 +1925,7 @@ impl NotesApp {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if !renamed.is_empty() {
             for (source, destination) in renamed {
                 self.relocate_paths(&source, &destination);
@@ -1723,10 +1972,12 @@ impl NotesApp {
                             refreshed,
                             tree,
                             files,
+                            #[cfg(not(target_arch = "wasm32"))]
                             monitoring,
                             watched,
                             watch_warning,
                         } = prepared;
+                        #[cfg(not(target_arch = "wasm32"))]
                         if let Some(Monitoring {
                             watcher,
                             events,
@@ -1973,10 +2224,17 @@ impl NotesApp {
 
     // A vault switch must not wait for a disk flush in the editor frame.
     fn retire_recorder(&mut self) {
-        self.closing_recorders
-            .retain(|worker| !worker.is_finished());
-        if let Some(recorder) = self.recovery_recorder.take() {
-            self.closing_recorders.push(recorder.close());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.closing_recorders
+                .retain(|worker| !worker.is_finished());
+            if let Some(recorder) = self.recovery_recorder.take() {
+                self.closing_recorders.push(recorder.close());
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.recovery_recorder = None;
         }
     }
 
@@ -5952,8 +6210,8 @@ impl NotesApp {
         {
             return Err("The block or an open draft changed. Choose the block again; nothing was overwritten.".into());
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let stamp = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_nanos();
         let mut id = format!("r{stamp:x}");
@@ -8574,6 +8832,7 @@ impl NotesApp {
 impl Drop for NotesApp {
     fn drop(&mut self) {
         self.retire_recorder();
+        #[cfg(not(target_arch = "wasm32"))]
         for worker in self.closing_recorders.drain(..) {
             if worker.join().is_err() {
                 eprintln!("The local recovery worker stopped before shutdown.");
@@ -8663,7 +8922,7 @@ impl eframe::App for NotesApp {
                 }
             }
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
         let _ = frame;
         #[cfg(all(unix, not(target_os = "android")))]
         let launches: Vec<_> = self
@@ -8892,11 +9151,11 @@ impl eframe::App for NotesApp {
         } else {
             ui
         };
-        #[cfg(not(any(target_os = "macos", target_os = "android")))]
+        #[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
         if let Some(kind) = crate::window::title_bar(ui, &self.window_title, file_actions_enabled) {
             self.start_open_picker(kind);
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
         let _ = file_actions_enabled;
         let mut status_text_right = 0.0;
         let mut status_controls_left = ctx.content_rect().right();

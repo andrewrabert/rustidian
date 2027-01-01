@@ -209,7 +209,7 @@ impl NotesApp {
     }
 
     pub(crate) fn persist_session(&self) {
-        if self.client_bridge.is_remote_active() {
+        if cfg!(target_arch = "wasm32") || self.client_bridge.is_remote_active() {
             return;
         }
         let Some(vault) = &self.vault else {
@@ -237,6 +237,12 @@ impl NotesApp {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn write_session(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn write_session(&self) -> Result<(), String> {
         if self.client_bridge.is_remote_active() {
             return Ok(());

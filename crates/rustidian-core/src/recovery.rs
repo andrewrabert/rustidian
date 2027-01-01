@@ -1,16 +1,23 @@
 //! Local note history, with separate metadata and content tables.
+#[cfg(not(target_arch = "wasm32"))]
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::{Component, Path, PathBuf},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
+#[cfg(not(target_arch = "wasm32"))]
 type StorageResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[cfg(not(target_arch = "wasm32"))]
 const FILES: TableDefinition<&str, u64> = TableDefinition::new("files");
+#[cfg(not(target_arch = "wasm32"))]
 const VERSIONS: TableDefinition<(&str, u64), (i64, u64)> = TableDefinition::new("versions");
+#[cfg(not(target_arch = "wasm32"))]
 const CONTENT: TableDefinition<(&str, u64), &str> = TableDefinition::new("content");
+#[cfg(not(target_arch = "wasm32"))]
 const COUNTERS: TableDefinition<&str, u64> = TableDefinition::new("counters");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +58,7 @@ impl Config {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn cutoff(&self, now_ms: i64) -> i64 {
         now_ms.saturating_sub((self.keep_days * 86_400_000.0) as i64)
     }
@@ -98,6 +106,7 @@ pub fn changes(before: &str, after: &str) -> Vec<(Change, String)> {
 
 #[derive(Clone)]
 pub struct History {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     location: PathBuf,
 }
 
@@ -111,7 +120,55 @@ impl History {
             .ok_or("Cannot locate file recovery storage.")?;
         Ok(Self::at(location))
     }
+}
 
+#[cfg(target_arch = "wasm32")]
+impl History {
+    pub fn files(&self) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
+    pub fn versions(&self, _path: &Path) -> Result<Vec<Version>> {
+        Ok(Vec::new())
+    }
+
+    pub fn content(&self, _path: &Path, _id: u64) -> Result<String> {
+        Err("Local file recovery is not supported in the browser.".into())
+    }
+
+    pub fn record(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _now_ms: i64,
+        _config: &Config,
+        _force: bool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    pub fn restore(
+        &self,
+        _vault: &mut crate::vault::Vault,
+        _expected: &crate::vault::Document,
+        _version: u64,
+        _now_ms: i64,
+        _config: &Config,
+    ) -> Result<crate::vault::Document> {
+        Err("Local file recovery is not supported in the browser.".into())
+    }
+
+    pub fn prune(&self, _now_ms: i64, _config: &Config) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl History {
     fn exists(&self) -> Result<bool> {
         match fs::symlink_metadata(&self.location) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(true),
@@ -346,6 +403,7 @@ impl History {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn prune_transaction(write: &WriteTransaction, cutoff: i64) -> StorageResult<()> {
     let mut versions = write.open_table(VERSIONS)?;
     let mut contents = write.open_table(CONTENT)?;
@@ -383,6 +441,7 @@ fn prune_transaction(write: &WriteTransaction, cutoff: i64) -> StorageResult<()>
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn supported(path: &Path) -> Result<&str> {
     let valid = !path.as_os_str().is_empty()
         && path

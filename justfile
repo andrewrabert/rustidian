@@ -20,12 +20,12 @@ run-release *args:
 
 # Run the Rustidian server (HTTP/SSE/Collab/MCP)
 [positional-arguments]
-run-server *args:
+run-server *args: web-build
     cargo run -p rustidian-server -- "$@"
 
 # Run the release Rustidian server
 [positional-arguments]
-run-server-release *args:
+run-server-release *args: web-build
     cargo run --release -p rustidian-server -- "$@"
 
 # Run the Rustidian CLI client
@@ -47,7 +47,7 @@ build-cli:
 
 # Build all desktop, server, and CLI release binaries
 build-all:
-    cargo build --release --workspace --exclude rustidian-android
+    cargo build --release --workspace --exclude rustidian-android --exclude rustidian-web
 
 # Install the Android build tool and target
 android-setup:
@@ -72,6 +72,19 @@ android-install: android-build
     adb shell am force-stop io.github.masihmoafi.rustidian
     adb shell am start -n io.github.masihmoafi.rustidian/android.app.NativeActivity
 
+# Install the web build tool and target
+web-setup:
+    cargo install --locked trunk
+    rustup target add wasm32-unknown-unknown
+
+# Build the web app into dist/
+web-build:
+    trunk build web/index.html --release --cargo-profile wasm-release
+
+# Build and serve the web app at http://127.0.0.1:8080, rebuilding on change
+web-run:
+    trunk serve web/index.html --release --cargo-profile wasm-release
+
 # Run formatting, clippy, parity, and packaging lint checks
 lint:
     cargo fmt --all -- --check
@@ -81,6 +94,7 @@ lint:
     CC_aarch64_linux_android="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
     AR_aarch64_linux_android="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" \
     cargo clippy --locked --target aarch64-linux-android -p rustidian-android -- -D warnings
+    cargo clippy --locked --target wasm32-unknown-unknown -p rustidian-web --lib -- -D warnings
     python3 scripts/lint-packaging.py
 
 # Format Rust sources

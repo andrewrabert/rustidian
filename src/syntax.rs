@@ -7,7 +7,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use syntect::{
     easy::HighlightLines,
@@ -15,6 +15,7 @@ use syntect::{
     parsing::SyntaxSet,
     util::LinesWithEndings,
 };
+use web_time::Instant;
 
 #[derive(Clone)]
 pub struct Token {

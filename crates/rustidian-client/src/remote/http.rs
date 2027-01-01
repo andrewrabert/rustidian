@@ -6,10 +6,13 @@ use crate::{
     credentials::{CredentialStore, SecretString, StoredCredential},
     error::ClientError,
     registry::{ServerTransport, ValidatedServerUrl, validate_server_url},
+    remote::runtime::AsyncGate,
 };
 use base64::Engine as _;
 use chrono::{Duration, Utc};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
+#[cfg(unix)]
+use http::{HeaderName, HeaderValue};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rustidian_protocol::{
     AuthorizationServerMetadata, DcrRequest, DcrResponse, ProblemCode, ProblemDetails,
@@ -18,7 +21,6 @@ use rustidian_protocol::{
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Mutex;
 
 /// RFC 3986 unreserved characters are left untouched; everything else (including `/`, `:`, `%`, `?`, `#`, spaces) is percent-encoded.
 const STRICT_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -84,14 +86,14 @@ impl RawHttpResponse {
     }
 }
 
-/// Low-level HTTP transport supporting HTTPS/HTTP (`reqwest` rustls) and Unix domain sockets (`hyper`).
+/// Low-level HTTP transport supporting HTTPS/HTTP (`reqwest`) and Unix domain sockets (`hyper`).
 #[derive(Clone)]
 pub struct HttpTransport {
     server_id: ServerId,
     endpoint: ValidatedServerUrl,
     reqwest: reqwest::Client,
     credentials: Arc<dyn CredentialStore>,
-    refresh_lock: Arc<Mutex<()>>,
+    refresh_lock: Arc<AsyncGate>,
 }
 
 impl HttpTransport {
@@ -102,9 +104,11 @@ impl HttpTransport {
         credentials: Arc<dyn CredentialStore>,
     ) -> Result<Self, ClientError> {
         let endpoint = validate_server_url(raw_url, allow_insecure_http, false)?;
-        let reqwest = reqwest::Client::builder()
-            .user_agent(format!("rustidian-client/{}", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(60))
+        let builder = reqwest::Client::builder()
+            .user_agent(format!("rustidian-client/{}", env!("CARGO_PKG_VERSION")));
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = builder.timeout(std::time::Duration::from_secs(60));
+        let reqwest = builder
             .build()
             .map_err(|e| ClientError::Transport(format!("failed to build HTTP client: {e}")))?;
 
@@ -113,7 +117,7 @@ impl HttpTransport {
             endpoint,
             reqwest,
             credentials,
-            refresh_lock: Arc::new(Mutex::new(())),
+            refresh_lock: Arc::new(AsyncGate::new()),
         })
     }
 

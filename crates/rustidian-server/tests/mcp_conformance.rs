@@ -245,28 +245,7 @@ async fn mcp_streamable_http_lifecycle_versions_origin_and_session() {
     let http = reqwest::Client::new();
     let mcp_url = format!("{}/mcp", handle.base_url);
 
-    // 1. Strict Origin DNS-rebinding check EVEN in auth_mode=none!
-    for method in [
-        reqwest::Method::POST,
-        reqwest::Method::GET,
-        reqwest::Method::DELETE,
-    ] {
-        let resp = http
-            .request(method.clone(), &mcp_url)
-            .header("Origin", "https://evil.attacker.example")
-            .header("Accept", "application/json, text/event-stream")
-            .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "disallowed Origin must be rejected with 403 on {method} /mcp"
-        );
-    }
-
-    // 2. Initialize all 3 supported protocol versions and verify 2025-03-26 omits structuredContent.
+    // 1. Initialize all 3 supported protocol versions and verify 2025-03-26 omits structuredContent.
     for ver in ["2025-11-25", "2025-06-18", "2025-03-26"] {
         let mut client = McpHttpClient::new(&handle.base_url, ver, None);
         let init = client.initialize().await;

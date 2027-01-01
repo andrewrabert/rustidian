@@ -54,13 +54,16 @@ pub(crate) fn write<T>(ctx: &egui::Context, name: &str, value: T) -> std::io::Re
 where
     T: Clone + Send + Sync + Serialize + 'static,
 {
-    let path =
-        path(name).ok_or_else(|| std::io::Error::other("No settings directory is available"))?;
-    let parent = path.parent().expect("preference has a parent directory");
-    std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(&serde_json::to_vec(&value)?)?;
-    file.persist(path)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = path(name)
+            .ok_or_else(|| std::io::Error::other("No settings directory is available"))?;
+        let parent = path.parent().expect("preference has a parent directory");
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(&serde_json::to_vec(&value)?)?;
+        file.persist(path)?;
+    }
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("appearance-preference", name)), value));
     ctx.request_repaint();
     Ok(())

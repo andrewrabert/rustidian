@@ -1,15 +1,17 @@
 //! Offline LaTeX math rendering, cached per UI context and performed off-thread.
 use eframe::egui;
 use resvg::usvg;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::TrySendError;
 use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
+        mpsc::{self, SyncSender},
     },
-    time::Instant,
 };
+use web_time::Instant;
 
 const MAX_SOURCE_BYTES: usize = 4096;
 const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
@@ -123,6 +125,18 @@ fn render(key: &Key) -> Result<(String, egui::Vec2), String> {
 }
 
 impl Renderer {
+    #[cfg(target_arch = "wasm32")]
+    fn new() -> Self {
+        let (jobs, _incoming) = mpsc::sync_channel::<Job>(1);
+        Self {
+            jobs,
+            cache: Arc::new(Mutex::new(VecDeque::new())),
+            renders: Arc::new(AtomicUsize::new(0)),
+            startup_error: None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn new() -> Self {
         let (jobs, incoming) = mpsc::sync_channel::<Job>(8);
         let cache = Arc::new(Mutex::new(VecDeque::<Entry>::new()));
@@ -186,6 +200,23 @@ impl Renderer {
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let uri = format!("bytes://math/{}.svg", NEXT.fetch_add(1, Ordering::Relaxed));
+        #[cfg(target_arch = "wasm32")]
+        let state = {
+            let start = Instant::now();
+            self.renders.fetch_add(1, Ordering::Relaxed);
+            match render(&key) {
+                Ok((svg, size)) => {
+                    ctx.include_bytes(uri.clone(), svg.into_bytes());
+                    State::Ready {
+                        uri: uri.clone(),
+                        size,
+                        micros: start.elapsed().as_micros() as u64,
+                    }
+                }
+                Err(error) => State::Failed(error),
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let state = match self.jobs.try_send(Job {
             key: key.clone(),
             uri: uri.clone(),

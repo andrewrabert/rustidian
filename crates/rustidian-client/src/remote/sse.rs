@@ -5,7 +5,10 @@
 use crate::{
     error::ClientError,
     registry::ServerTransport,
-    remote::http::{HttpTransport, encode_path_segment},
+    remote::{
+        http::{HttpTransport, encode_path_segment},
+        runtime::{TaskSpawner, sleep},
+    },
     traits::EventStream,
 };
 use chrono::Utc;
@@ -84,9 +87,9 @@ impl SseLineParser {
     }
 }
 
-/// Spawns a reconnecting SSE subscription task for `{vault_id}` on the given Tokio runtime.
+/// Spawns a reconnecting SSE subscription task for `{vault_id}`.
 pub fn spawn_sse_subscription(
-    runtime: &tokio::runtime::Handle,
+    runtime: &TaskSpawner,
     http: HttpTransport,
     vault_id: VaultId,
     initial_last_event_id: Option<String>,
@@ -134,7 +137,7 @@ pub fn spawn_sse_subscription(
             }
 
             let jitter = fastrand::u64(..=(backoff_ms / 2).max(1));
-            tokio::time::sleep(Duration::from_millis(backoff_ms + jitter)).await;
+            sleep(Duration::from_millis(backoff_ms + jitter)).await;
             backoff_ms = (backoff_ms * 2).min(MAX_BACKOFF_MS);
         }
     });

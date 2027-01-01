@@ -3,13 +3,18 @@
 //! `CollabUndoManager`, `CollabWal` (`0600`), 15 Hz awareness throttling, and HTTP
 //! `:collab/sync` fallback.
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::registry::ServerTransport;
 use crate::{
     error::ClientError,
-    registry::ServerTransport,
-    remote::http::{HttpTransport, append_query, encode_path_segment, encode_vault_path_segments},
+    remote::{
+        http::{HttpTransport, append_query, encode_path_segment, encode_vault_path_segments},
+        runtime::{AsyncGate, TaskSpawner},
+    },
     traits::{BoxFuture, CollabClient, CollabDocHandle},
 };
 use base64::Engine as _;
+#[cfg(not(target_arch = "wasm32"))]
 use futures_util::{SinkExt, StreamExt};
 use http::Method;
 use rustidian_core::{
@@ -35,10 +40,11 @@ use std::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::sync::mpsc;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use web_time::Instant;
 
 const AWARENESS_MIN_INTERVAL: Duration = Duration::from_millis(66); // <= 15 Hz
 
@@ -127,7 +133,7 @@ impl DocState {
 struct SharedDocEntry {
     state: RwLock<DocState>,
     event_tx: async_channel::Sender<CollabEvent>,
-    outbound_tx: Mutex<Option<mpsc::UnboundedSender<CollabWireFrame>>>,
+    outbound_tx: Mutex<Option<async_channel::Sender<CollabWireFrame>>>,
     client_seq: AtomicU64,
     wal_dir: Option<PathBuf>,
 }
@@ -144,7 +150,7 @@ impl SharedDocEntry {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            tx.send(frame).is_ok()
+            tx.try_send(frame).is_ok()
         } else {
             false
         }
@@ -485,7 +491,7 @@ impl CollabDocHandle for RemoteCollabDocHandle {
 
 /// Shared multiplexed WebSocket session state per vault.
 struct MultiplexedWsSession {
-    outbound_tx: mpsc::UnboundedSender<CollabWireFrame>,
+    outbound_tx: async_channel::Sender<CollabWireFrame>,
     pending_by_path: Arc<RwLock<HashMap<VaultPath, Arc<SharedDocEntry>>>>,
     actor_id: Arc<AtomicU64>,
 }
@@ -493,18 +499,19 @@ struct MultiplexedWsSession {
 /// Remote implementation of [`CollabClient`] for Mode 2 (Local Daemon) and Mode 3 (Remote Server).
 pub struct RemoteCollabClient {
     http: HttpTransport,
-    runtime: tokio::runtime::Handle,
+    runtime: TaskSpawner,
     vault_id: VaultId,
     wal_dir: Option<PathBuf>,
     device_id: String,
-    ws_session: tokio::sync::Mutex<Option<Arc<MultiplexedWsSession>>>,
+    ws_session_gate: AsyncGate,
+    ws_session: Mutex<Option<Arc<MultiplexedWsSession>>>,
 }
 
 impl RemoteCollabClient {
     #[must_use]
     pub fn new(
         http: HttpTransport,
-        runtime: tokio::runtime::Handle,
+        runtime: TaskSpawner,
         vault_id: VaultId,
         wal_dir: Option<PathBuf>,
     ) -> Self {
@@ -515,7 +522,8 @@ impl RemoteCollabClient {
             vault_id,
             wal_dir,
             device_id,
-            ws_session: tokio::sync::Mutex::new(None),
+            ws_session_gate: AsyncGate::new(),
+            ws_session: Mutex::new(None),
         }
     }
 
@@ -523,9 +531,14 @@ impl RemoteCollabClient {
         format!("/v1/vaults/{}", encode_path_segment(self.vault_id.as_str()))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn ensure_ws_session(&self) -> Result<Arc<MultiplexedWsSession>, ClientError> {
-        let mut guard = self.ws_session.lock().await;
-        if let Some(existing) = guard.as_ref()
+        let _gate = self.ws_session_gate.lock().await;
+        if let Some(existing) = self
+            .ws_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
             && !existing.outbound_tx.is_closed()
         {
             return Ok(Arc::clone(existing));
@@ -533,7 +546,7 @@ impl RemoteCollabClient {
 
         let ws_path = format!("{}/collab/ws", self.vault_base());
         let bearer = self.http.current_bearer()?;
-        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel::<CollabWireFrame>();
+        let (outbound_tx, outbound_rx) = async_channel::unbounded::<CollabWireFrame>();
         let docs_by_id: Arc<RwLock<HashMap<String, Arc<SharedDocEntry>>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let pending_by_path: Arc<RwLock<HashMap<VaultPath, Arc<SharedDocEntry>>>> =
@@ -576,12 +589,11 @@ impl RemoteCollabClient {
             }
 
             let mut welcome_sender = Some(welcome_tx);
-            let mut outbound_rx = outbound_rx;
 
             loop {
                 tokio::select! {
                     maybe_out = outbound_rx.recv() => {
-                        let Some(frame) = maybe_out else { break; };
+                        let Ok(frame) = maybe_out else { break; };
                         if let Ok(json) = serde_json::to_string(&frame)
                             && ws.send(Message::Text(json.into())).await.is_err()
                         {
@@ -632,23 +644,7 @@ impl RemoteCollabClient {
                     "collab WebSocket closed before welcome".into(),
                 )));
             }
-            // Mark all attached handles as Offline / Disconnected cleanly.
-            let entries: Vec<Arc<SharedDocEntry>> = docs_map
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .values()
-                .cloned()
-                .collect();
-            for entry in entries {
-                let mut st = entry.state.write().unwrap_or_else(|e| e.into_inner());
-                if !st.closed {
-                    let pending = st.wal.as_ref().map_or(0, |w| w.pending_count() as u32);
-                    st.sync_state = CollabSyncState::Offline {
-                        pending_updates: pending,
-                    };
-                    entry.push_event(CollabEvent::SyncStateChanged(st.sync_state));
-                }
-            }
+            mark_docs_offline(&docs_map);
         });
 
         let assigned_actor = tokio::time::timeout(Duration::from_secs(10), welcome_rx)
@@ -662,7 +658,179 @@ impl RemoteCollabClient {
             pending_by_path,
             actor_id,
         });
-        *guard = Some(Arc::clone(&session));
+        *self.ws_session.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&session));
+        Ok(session)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn ensure_ws_session(&self) -> Result<Arc<MultiplexedWsSession>, ClientError> {
+        use wasm_bindgen::{JsCast as _, closure::Closure};
+
+        let _gate = self.ws_session_gate.lock().await;
+        if let Some(existing) = self
+            .ws_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            && !existing.outbound_tx.is_closed()
+        {
+            return Ok(Arc::clone(existing));
+        }
+
+        // Browser WebSocket cannot attach custom Authorization headers; when
+        // authenticated, fall back cleanly to HTTP `:collab/sync`.
+        if self.http.current_bearer()?.is_some() {
+            return Err(ClientError::Transport(
+                "browser WebSocket cannot attach Authorization header; using HTTP collab sync"
+                    .into(),
+            ));
+        }
+
+        let ws_path = format!("{}/collab/ws", self.vault_base());
+        let ws_url = self.http.websocket_url(&ws_path)?;
+        let ws = web_sys::WebSocket::new_with_str(&ws_url, COLLAB_SUBPROTOCOL)
+            .map_err(|e| ClientError::Transport(format!("browser WebSocket failed: {e:?}")))?;
+        ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
+
+        let (outbound_tx, outbound_rx) = async_channel::unbounded::<CollabWireFrame>();
+        let (inbound_tx, inbound_rx) = async_channel::unbounded::<Option<String>>();
+        let (open_tx, open_rx) = async_channel::bounded::<Result<(), String>>(1);
+
+        let open_tx_clone = open_tx.clone();
+        let onopen = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            let _ = open_tx_clone.try_send(Ok(()));
+        });
+        ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
+
+        let open_tx_err = open_tx.clone();
+        let inbound_tx_err = inbound_tx.clone();
+        let onerror =
+            Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |_ev: web_sys::ErrorEvent| {
+                let _ = open_tx_err.try_send(Err("browser WebSocket error".into()));
+                let _ = inbound_tx_err.try_send(None);
+            });
+        ws.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+
+        let inbound_tx_close = inbound_tx.clone();
+        let onclose =
+            Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |_ev: web_sys::CloseEvent| {
+                let _ = open_tx.try_send(Err("browser WebSocket closed".into()));
+                let _ = inbound_tx_close.try_send(None);
+            });
+        ws.set_onclose(Some(onclose.as_ref().unchecked_ref()));
+
+        let onmessage =
+            Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+                if let Some(text) = ev.data().as_string() {
+                    let _ = inbound_tx.try_send(Some(text));
+                }
+            });
+        ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+
+        let docs_by_id: Arc<RwLock<HashMap<String, Arc<SharedDocEntry>>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+        let pending_by_path: Arc<RwLock<HashMap<VaultPath, Arc<SharedDocEntry>>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+        let actor_id = Arc::new(AtomicU64::new(1));
+        let (welcome_tx, welcome_rx) = async_channel::bounded::<Result<u64, ClientError>>(1);
+
+        let device_id = self.device_id.clone();
+        let docs_map = Arc::clone(&docs_by_id);
+        let pending_map = Arc::clone(&pending_by_path);
+        let actor_id_clone = Arc::clone(&actor_id);
+
+        self.runtime.spawn(async move {
+            let _callbacks = (onopen, onerror, onclose, onmessage);
+            match open_rx.recv().await {
+                Ok(Ok(())) => {}
+                Ok(Err(msg)) => {
+                    let _ = welcome_tx.try_send(Err(ClientError::Transport(msg)));
+                    return;
+                }
+                Err(_) => {
+                    let _ = welcome_tx
+                        .try_send(Err(ClientError::Transport("WebSocket open aborted".into())));
+                    return;
+                }
+            }
+
+            let hello = CollabWireFrame::Hello {
+                protocol: COLLAB_SUBPROTOCOL.to_owned(),
+                client_kind: CollabClientKind::Desktop,
+                client_version: env!("CARGO_PKG_VERSION").to_owned(),
+                device_id,
+                extensions: Vec::new(),
+            };
+            if let Ok(json) = serde_json::to_string(&hello)
+                && ws.send_with_str(&json).is_err()
+            {
+                let _ = welcome_tx.try_send(Err(ClientError::Transport(
+                    "failed to send collab hello".into(),
+                )));
+                return;
+            }
+
+            let mut welcome_sender = Some(welcome_tx);
+            let ws_out = ws.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                while let Ok(frame) = outbound_rx.recv().await {
+                    if let Ok(json) = serde_json::to_string(&frame)
+                        && ws_out.send_with_str(&json).is_err()
+                    {
+                        break;
+                    }
+                }
+                let _ = ws_out.close();
+            });
+
+            while let Ok(Some(text)) = inbound_rx.recv().await {
+                let Ok(frame) = serde_json::from_str::<CollabWireFrame>(&text) else {
+                    continue;
+                };
+                match frame {
+                    CollabWireFrame::Welcome {
+                        actor_id: assigned, ..
+                    } => {
+                        actor_id_clone.store(assigned, Ordering::Release);
+                        if let Some(tx) = welcome_sender.take() {
+                            let _ = tx.try_send(Ok(assigned));
+                        }
+                    }
+                    CollabWireFrame::Ping { ts_ms } => {
+                        let pong = CollabWireFrame::Pong {
+                            ts_ms,
+                            server_ts_ms: chrono::Utc::now().timestamp_millis(),
+                        };
+                        if let Ok(json) = serde_json::to_string(&pong) {
+                            let _ = ws.send_with_str(&json);
+                        }
+                    }
+                    other => {
+                        handle_inbound_frame(other, &docs_map, &pending_map);
+                    }
+                }
+            }
+
+            if let Some(tx) = welcome_sender.take() {
+                let _ = tx.try_send(Err(ClientError::Transport(
+                    "collab WebSocket closed before welcome".into(),
+                )));
+            }
+            mark_docs_offline(&docs_map);
+        });
+
+        let assigned_actor = welcome_rx
+            .recv()
+            .await
+            .map_err(|_| ClientError::Transport("collab WebSocket task aborted".into()))??;
+        actor_id.store(assigned_actor, Ordering::Release);
+
+        let session = Arc::new(MultiplexedWsSession {
+            outbound_tx,
+            pending_by_path,
+            actor_id,
+        });
+        *self.ws_session.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&session));
         Ok(session)
     }
 }
@@ -733,7 +901,7 @@ impl CollabClient for RemoteCollabClient {
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(path_owned.clone(), Arc::clone(&entry));
 
-                    let _ = session.outbound_tx.send(CollabWireFrame::SubscribeDoc {
+                    let _ = session.outbound_tx.try_send(CollabWireFrame::SubscribeDoc {
                         path: path_owned.clone(),
                         mode: requested_mode,
                         state_vector: Some(sv_b64),
@@ -915,6 +1083,26 @@ impl CollabClient for RemoteCollabClient {
     }
 }
 
+fn mark_docs_offline(docs_map: &Arc<RwLock<HashMap<String, Arc<SharedDocEntry>>>>) {
+    let entries: Vec<Arc<SharedDocEntry>> = docs_map
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    for entry in entries {
+        let mut st = entry.state.write().unwrap_or_else(|e| e.into_inner());
+        if !st.closed {
+            let pending = st.wal.as_ref().map_or(0, |w| w.pending_count() as u32);
+            st.sync_state = CollabSyncState::Offline {
+                pending_updates: pending,
+            };
+            entry.push_event(CollabEvent::SyncStateChanged(st.sync_state));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 enum CollabWsStream {
     Tcp(
         Box<
@@ -927,6 +1115,7 @@ enum CollabWsStream {
     Unix(Box<tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl CollabWsStream {
     async fn send(&mut self, msg: Message) -> Result<(), tokio_tungstenite::tungstenite::Error> {
         match self {
@@ -945,6 +1134,7 @@ impl CollabWsStream {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn connect_collab_ws(
     http: &HttpTransport,
     ws_path: &str,

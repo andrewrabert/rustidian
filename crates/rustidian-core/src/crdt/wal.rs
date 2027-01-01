@@ -489,6 +489,14 @@ fn ensure_private_parent(file_path: &Path) -> Result<(), CrdtError> {
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
+fn atomic_write_private(_file_path: &Path, _data: &[u8]) -> Result<(), CrdtError> {
+    Err(CrdtError::Io(
+        "Local WAL persistence is not supported in the browser.".into(),
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn atomic_write_private(file_path: &Path, data: &[u8]) -> Result<(), CrdtError> {
     let parent = file_path
         .parent()

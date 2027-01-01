@@ -8,10 +8,11 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
-    time::{Duration, Instant},
+    time::Duration,
 };
 #[cfg(target_os = "linux")]
 use std::{fs, path::Component};
+use web_time::Instant;
 
 #[derive(Default)]
 pub(super) struct History {

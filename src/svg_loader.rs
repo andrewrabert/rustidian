@@ -464,7 +464,7 @@ impl ImageLoader for WebSvgLoader {
                         "SVG exceeds the 1 MiB source limit.".into(),
                     ));
                 }
-                if embedded_icon(uri) {
+                if embedded_icon(uri) || cfg!(target_arch = "wasm32") {
                     let result = render(&bytes, hint).map(Arc::new);
                     let stored_bytes = match &result {
                         Ok(image) => image.pixels().len() * 4,

@@ -35,8 +35,9 @@ mod linux {
             mpsc::{self, Receiver, TryRecvError},
         },
         thread::JoinHandle,
-        time::{Duration, Instant},
+        time::Duration,
     };
+    use web_time::Instant;
 
     const SCHEMA: &str = "org.gnome.desktop.interface";
 

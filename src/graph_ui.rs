@@ -18,8 +18,9 @@ use std::{
         Arc,
         mpsc::{self, Receiver},
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
+use web_time::Instant;
 
 mod organize;
 
@@ -455,7 +456,7 @@ impl Manager {
                 let ctx = ui.ctx().clone();
                 let (sender, receiver) = mpsc::channel();
                 self.worker = Some(receiver);
-                std::thread::spawn(move || {
+                let compute = move || {
                     let graph = graph.unwrap_or_else(|| Arc::new(Graph::from_vault(&source)));
                     let result = graph
                         .visible(&source, &request.options, request.root.as_deref())
@@ -486,7 +487,11 @@ impl Manager {
                         result,
                     });
                     ctx.request_repaint();
-                });
+                };
+                #[cfg(target_arch = "wasm32")]
+                compute();
+                #[cfg(not(target_arch = "wasm32"))]
+                std::thread::spawn(compute);
             } else {
                 ui.ctx().request_repaint_after(Duration::from_millis(120));
             }

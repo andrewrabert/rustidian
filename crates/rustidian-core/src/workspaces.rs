@@ -4,10 +4,9 @@ use crate::{
     vault::{Document, Vault},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Write,
-    path::{Component, Path, PathBuf},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedTab {
@@ -102,13 +101,14 @@ impl AsRef<str> for Entry {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Stored {
     entries: Vec<Entry>,
     active: Option<String>,
 }
 
 pub struct Workspaces {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     location: PathBuf,
     stored: Stored,
 }
@@ -183,6 +183,18 @@ impl Workspaces {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn update(
+        &mut self,
+        change: impl FnOnce(&mut Stored) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut latest = self.stored.clone();
+        change(&mut latest)?;
+        self.stored = latest;
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn update(
         &mut self,
         change: impl FnOnce(&mut Stored) -> Result<(), String>,

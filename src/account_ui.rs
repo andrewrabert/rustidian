@@ -20,7 +20,8 @@ use rustidian_protocol::{
     AuthMode, ChangePasswordRequest, CreatePatRequest, OAuthClientKind, OAuthScope, ServerId,
     UpdateProfileRequest, VaultId,
 };
-use std::{collections::BTreeSet, time::Instant};
+use std::collections::BTreeSet;
+use web_time::Instant;
 
 /// Actions requested from `AccountUiState::show` back to `NotesApp`.
 #[derive(Clone, Debug, PartialEq, Eq)]

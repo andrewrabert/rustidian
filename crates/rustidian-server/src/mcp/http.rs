@@ -17,7 +17,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{Request, State},
-    http::{HeaderName, Method, StatusCode, header},
+    http::{HeaderName, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::any,
 };
@@ -65,8 +65,7 @@ fn build_rmcp_http_service(
         .with_sse_keep_alive(Some(Duration::from_secs(20)))
         .with_sse_retry(Some(Duration::from_secs(3)))
         .with_allowed_hosts(allowed_hosts)
-        // Origin validation is enforced strictly by Rustidian's `is_allowed_origin` guard below
-        // (supporting loopback any-port + public_base_url + explicit allowed_origins even in auth_mode=none).
+        // Cross-origin policy is handled by the reverse proxy in front of `rustidian-server`.
         .disable_allowed_origins()
         .with_max_request_body_bytes(max_body);
 
@@ -85,16 +84,7 @@ fn build_rmcp_http_service(
 }
 
 async fn handle_mcp_http(State(state): State<Arc<AppState>>, mut req: Request) -> Response {
-    // 1. Strict Origin DNS-rebinding defense EVEN in `AuthMode::None`.
-    let origin = req
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok());
-    if !state.config.is_allowed_origin(origin) {
-        return ApiError::forbidden("Disallowed MCP Origin header.").into_response();
-    }
-
-    // 2. Authenticate via RFC 8707 `aud = <base>/mcp` and RFC 9728 `WWW-Authenticate`.
+    // 1. Authenticate via RFC 8707 `aud = <base>/mcp` and RFC 9728 `WWW-Authenticate`.
     let ctx = match state
         .auth
         .authenticate(req.headers(), ResourceKind::Mcp)

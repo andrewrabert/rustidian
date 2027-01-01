@@ -2,11 +2,8 @@
 //! explicit actions can report the same failure again without a growing queue.
 use crate::{theme, ui_probe};
 use eframe::egui::{self, RichText};
-use std::{
-    collections::HashSet,
-    hash::Hash,
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, hash::Hash, time::Duration};
+use web_time::Instant;
 
 const ERROR_LIFETIME: Duration = Duration::from_secs(6);
 

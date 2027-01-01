@@ -8,8 +8,11 @@ pub mod collab;
 pub mod history;
 pub mod http;
 pub mod profile;
+pub mod runtime;
 pub mod sse;
 pub mod vault;
+
+pub use runtime::sleep;
 
 use crate::{
     credentials::CredentialStore,
@@ -21,6 +24,7 @@ use crate::{
         cache::BoundedReadCache,
         http::{HttpTransport, append_query, encode_path_segment},
         profile::RemoteProfileClient,
+        runtime::TaskSpawner,
         vault::RemoteVaultBackend,
     },
     traits::{
@@ -79,8 +83,9 @@ impl RemoteClientConfig {
 /// Remote / Local Daemon implementation of [`ServerClient`].
 pub struct RemoteClient {
     http: HttpTransport,
+    #[cfg(not(target_arch = "wasm32"))]
     _owned_runtime: Option<tokio::runtime::Runtime>,
-    runtime: tokio::runtime::Handle,
+    runtime: TaskSpawner,
     wal_base_dir: Option<PathBuf>,
     cache: Arc<BoundedReadCache>,
     profile: RemoteProfileClient,
@@ -101,8 +106,9 @@ impl RemoteClient {
             config.allow_insecure_http,
             config.credentials,
         )?;
-        let (owned_runtime, handle) = match tokio::runtime::Handle::try_current() {
-            Ok(h) => (None, h),
+        #[cfg(not(target_arch = "wasm32"))]
+        let (owned_runtime, spawner) = match tokio::runtime::Handle::try_current() {
+            Ok(h) => (None, TaskSpawner::from_handle(h)),
             Err(_) => {
                 let rt = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
@@ -113,23 +119,26 @@ impl RemoteClient {
                         ClientError::Transport(format!("failed to create runtime: {e}"))
                     })?;
                 let h = rt.handle().clone();
-                (Some(rt), h)
+                (Some(rt), TaskSpawner::from_handle(h))
             }
         };
+        #[cfg(target_arch = "wasm32")]
+        let spawner = TaskSpawner::new_wasm();
         let cache = Arc::new(BoundedReadCache::new(config.cache_capacity_bytes));
         let profile = RemoteProfileClient::new(http.clone());
         let account = RemoteAccountClient::new(http.clone());
         let admin = RemoteAdminClient::new(http.clone());
         let assets = Arc::new(RemoteAssetProvider::new(
             http.clone(),
-            handle.clone(),
+            spawner.clone(),
             Arc::clone(&cache),
         ));
 
         Ok(Self {
             http,
+            #[cfg(not(target_arch = "wasm32"))]
             _owned_runtime: owned_runtime,
-            runtime: handle,
+            runtime: spawner,
             wal_base_dir: config.wal_base_dir,
             cache,
             profile,
@@ -171,7 +180,7 @@ impl RemoteClient {
             reveal_in_file_manager: false,
             local_trash_restore: false,
             external_html_browser: false,
-            native_plugins: !cfg!(target_os = "android"),
+            native_plugins: !cfg!(any(target_os = "android", target_arch = "wasm32")),
             elsewhere_scan: false,
             multi_user: auth_mode != AuthMode::None,
             auth_mode,

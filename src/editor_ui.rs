@@ -450,14 +450,14 @@ struct LiveImage {
 /// many links froze for 80 s outside every timed step). `at(line)` charges the time since the
 /// last call to the lines before `line`; the report is printed when the frame is dropped.
 pub(crate) struct Checkpoints {
-    start: std::time::Instant,
-    last: std::time::Instant,
+    start: web_time::Instant,
+    last: web_time::Instant,
     slow: Vec<(u32, u128)>,
 }
 
 impl Checkpoints {
     pub(crate) fn new() -> Self {
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         Self {
             start: now,
             last: now,
@@ -466,7 +466,7 @@ impl Checkpoints {
     }
 
     pub(crate) fn at(&mut self, line: u32) {
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let took = (now - self.last).as_micros();
         self.last = now;
         if took > 100_000 {
@@ -491,7 +491,7 @@ impl Drop for Checkpoints {
 /// Run `work`; a step that takes over 200 ms is named on stderr with the note's size, so a
 /// large note that stalls shows which step it is (5 Nov: a 611 KB note froze for 83 s).
 pub(crate) fn slow<T>(step: &str, bytes: usize, work: impl FnOnce() -> T) -> T {
-    let started = std::time::Instant::now();
+    let started = web_time::Instant::now();
     let result = work();
     let elapsed = started.elapsed();
     if elapsed > std::time::Duration::from_millis(200) {
@@ -1697,13 +1697,20 @@ impl Editor {
                     {
                         return Ok(relative.to_path_buf());
                     }
-                    let bytes = file.bytes()?;
-                    let name = file.path().file_name().ok_or("Invalid image name.")?;
-                    vault.import_attachment_from(
-                        &tab.document.path,
-                        std::path::Path::new(name),
-                        &bytes,
-                    )
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        Err("Dropping local image files is not supported in the browser.".into())
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let bytes = file.bytes()?;
+                        let name = file.path().file_name().ok_or("Invalid image name.")?;
+                        vault.import_attachment_from(
+                            &tab.document.path,
+                            std::path::Path::new(name),
+                            &bytes,
+                        )
+                    }
                 })();
                 match saved {
                     Ok(path) => links.push(format!(

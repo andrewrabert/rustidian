@@ -87,6 +87,12 @@ pub fn installed_version(id: &str) -> Option<String> {
         .map(|package| package.version)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn install(_source: &Path) -> Result<String, String> {
+    Err("Plugin installation is not supported in the browser.".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn install(source: &Path) -> Result<String, String> {
     let metadata = manifest(source)?;
     // Reject packages that cannot start before changing the active version.
@@ -159,6 +165,16 @@ pub fn install(source: &Path) -> Result<String, String> {
 }
 
 /// Activate the package and its host choice as one recoverable operation.
+#[cfg(target_arch = "wasm32")]
+pub fn install_with_settings(
+    _source: &Path,
+    _save_settings: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    Err("Plugin installation is not supported in the browser.".into())
+}
+
+/// Activate the package and its host choice as one recoverable operation.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn install_with_settings(
     source: &Path,
     save_settings: impl FnOnce(&str) -> Result<(), String>,

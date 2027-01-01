@@ -141,3 +141,53 @@ fn fail_closed_startup_guards() {
     oauth_cfg.public_base_url = Some("http://127.0.0.1:4193".into());
     assert!(oauth_cfg.validate_startup().is_ok());
 }
+
+#[tokio::test]
+async fn serves_static_web_ui_at_root() {
+    let tmp = tempdir().unwrap();
+    let web_dir = tmp.path().join("dist");
+    std::fs::create_dir_all(&web_dir).unwrap();
+    std::fs::write(
+        web_dir.join("index.html"),
+        "<!doctype html><canvas id=\"canvas\"></canvas>",
+    )
+    .unwrap();
+    std::fs::write(web_dir.join("app_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+
+    let mut cfg = ServerConfig::loopback(tmp.path().join("state"));
+    cfg.listen_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    cfg.web_dir = Some(web_dir);
+
+    let handle = spawn_test_server(cfg).await.unwrap();
+    let client = reqwest::Client::new();
+
+    let index = client
+        .get(format!("{}/", handle.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(index.status(), reqwest::StatusCode::OK);
+    assert!(index.text().await.unwrap().contains("canvas"));
+
+    let wasm = client
+        .get(format!("{}/app_bg.wasm", handle.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wasm.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        wasm.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/wasm")
+    );
+
+    let health = client
+        .get(format!("{}/v1/health", handle.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), reqwest::StatusCode::OK);
+
+    handle.shutdown().await;
+}
