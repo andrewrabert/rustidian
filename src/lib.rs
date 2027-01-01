@@ -36,7 +36,6 @@ pub mod sidebar;
 pub mod structure;
 pub mod tab;
 pub mod tables;
-pub mod terminal;
 pub mod url_scheme;
 pub mod vault;
 pub mod vaults;

@@ -1,5 +1,5 @@
 //! Host adapter for a developer's separately installed native sidebar.
-use super::{PanelContext, PanelSpec, Plugin, PluginEvent, SIDEBAR, SidebarPanel};
+use super::{PanelSpec, Plugin, PluginEvent, SIDEBAR, SidebarPanel};
 use crate::{
     plugin_protocol::{Frame, VERSION},
     plugin_surface::Surface,
@@ -27,11 +27,10 @@ impl Plugin for Sidebar {
         SIDEBAR.name
     }
 
-    fn on_event(&mut self, event: &PluginEvent<'_>) {
+    fn on_event(&mut self, event: &PluginEvent) {
         match event {
             PluginEvent::VaultClosed => *self = Self::default(),
-            PluginEvent::FrameBegin { input_blocked, .. } => self.blocked = *input_blocked,
-            PluginEvent::NoteContext { .. } => {}
+            PluginEvent::FrameBegin { input_blocked } => self.blocked = *input_blocked,
         }
     }
 
@@ -48,7 +47,6 @@ impl SidebarPanel for Sidebar {
             tooltip: SIDEBAR.name,
             action_tooltip: SIDEBAR.name,
             minimum_editor_width: 480.0,
-            requires_vault: false,
         }
     }
 
@@ -103,7 +101,7 @@ impl SidebarPanel for Sidebar {
         });
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, _context: PanelContext<'_>) {
+    fn show(&mut self, ui: &mut egui::Ui) {
         let path = match crate::plugin_packages::executable(SIDEBAR.id) {
             Ok(path) => path,
             Err(error) => {

@@ -3051,72 +3051,49 @@ impl NotesApp {
             return;
         }
         if self.dialog.is_none() {
-            if !ctx.memory(|m| m.has_focus(crate::plugins::agent_focus_id())) {
-                hotkeys::translate(ctx);
-                if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
-                    let list = crate::file_tree::note_list_id();
-                    if ctx.memory(|m| m.has_focus(list)) {
-                        ctx.memory_mut(|m| m.surrender_focus(list));
-                        self.focus_editor();
-                    } else {
-                        self.show_left = true;
-                        self.searching = false;
-                        self.show_bookmarks = false;
-                        self.editor.focus = false;
-                        ctx.memory_mut(|m| m.request_focus(list));
-                        ctx.request_repaint();
+            hotkeys::translate(ctx);
+            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
+                let list = crate::file_tree::note_list_id();
+                if ctx.memory(|m| m.has_focus(list)) {
+                    ctx.memory_mut(|m| m.surrender_focus(list));
+                    self.focus_editor();
+                } else {
+                    self.show_left = true;
+                    self.searching = false;
+                    self.show_bookmarks = false;
+                    self.editor.focus = false;
+                    ctx.memory_mut(|m| m.request_focus(list));
+                    ctx.request_repaint();
+                }
+            }
+            let section = ctx.input_mut(|input| {
+                let index = input.events.iter().position(|event| match event {
+                    egui::Event::Key {
+                        key: Key::ArrowUp | Key::ArrowDown,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } => modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::ALT),
+                    egui::Event::Key {
+                        key: Key::PageUp | Key::PageDown,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } => modifiers.matches_exact(egui::Modifiers::ALT),
+                    _ => false,
+                })?;
+                Some(matches!(
+                    input.events.remove(index),
+                    egui::Event::Key {
+                        key: Key::ArrowDown | Key::PageDown,
+                        ..
                     }
-                }
-                let section = ctx.input_mut(|input| {
-                    let index = input.events.iter().position(|event| match event {
-                        egui::Event::Key {
-                            key: Key::ArrowUp | Key::ArrowDown,
-                            modifiers,
-                            pressed: true,
-                            ..
-                        } => {
-                            modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::ALT)
-                        }
-                        egui::Event::Key {
-                            key: Key::PageUp | Key::PageDown,
-                            modifiers,
-                            pressed: true,
-                            ..
-                        } => modifiers.matches_exact(egui::Modifiers::ALT),
-                        _ => false,
-                    })?;
-                    Some(matches!(
-                        input.events.remove(index),
-                        egui::Event::Key {
-                            key: Key::ArrowDown | Key::PageDown,
-                            ..
-                        }
-                    ))
-                });
-                if let Some(forward) = section {
-                    self.section(forward);
-                }
+                ))
+            });
+            if let Some(forward) = section {
+                self.section(forward);
             }
             self.deletion_shortcut(ctx);
-            if ctx.input_mut(|input| {
-                input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::A)
-            }) {
-                let agent_tab = self.plugins.panel_tab("agent").unwrap_or(u8::MAX);
-                let agent_fullscreen = self.agent_fullscreen();
-                if self.show_right
-                    && self.right_tab == agent_tab
-                    && ctx.memory(|memory| memory.has_focus(crate::plugins::agent_focus_id()))
-                {
-                    if agent_fullscreen {
-                        self.plugins.focus_panel("agent");
-                    } else {
-                        self.show_right = false;
-                        self.focus_editor();
-                    }
-                } else {
-                    self.open_agent();
-                }
-            }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
                 self.ask(Dialog::Settings);
             }
@@ -3242,9 +3219,6 @@ impl NotesApp {
             .show(ui, |ui| {
                 let mut items = theme::preferences::SHORTCUTS.to_vec();
                 items.extend(theme::preferences::EXTRA_SHORTCUTS);
-                if !self.plugins.is_loaded("agent") {
-                    items.retain(|(key, _)| *key != "agent");
-                }
                 if !self.plugins.is_loaded("drawing") {
                     items.retain(|(key, _)| *key != "drawing");
                 }
@@ -3284,12 +3258,6 @@ impl NotesApp {
                                     "Outgoing links",
                                     self.show_right && self.right_tab == 2,
                                 ),
-                                "agent" => (
-                                    Icon::Agent,
-                                    "Agent",
-                                    self.show_right
-                                        && self.plugins.panel_tab("agent") == Some(self.right_tab),
-                                ),
                                 "settings" => (
                                     Icon::Settings,
                                     "Settings",
@@ -3321,7 +3289,6 @@ impl NotesApp {
                                 _ => continue,
                             };
                             let tip = match id {
-                                "agent" => format!("Agent · {}", hotkeys::display("Ctrl+Shift+A")),
                                 "new-note" => {
                                     format!("New note · {}", hotkeys::display("Ctrl+N"))
                                 }
@@ -3372,7 +3339,6 @@ impl NotesApp {
                                             _ => 2,
                                         };
                                     }
-                                    "agent" => self.open_agent(),
                                     "settings" => self.ask(Dialog::Settings),
                                     "commands" => self.ask(Dialog::Commands),
                                     _ => {}
@@ -4844,18 +4810,7 @@ impl NotesApp {
                 });
                 ui.add_space(theme::space::S);
                 if plugin_panel && let Some(ordinal) = plugin_ordinal {
-                    // The editor's code font.
-                    let font = ui
-                        .scope(|ui| {
-                            theme::document_style(ui, self.document_font_size);
-                            egui::TextStyle::Monospace.resolve(ui.style())
-                        })
-                        .inner;
-                    let context = crate::plugins::PanelContext {
-                        vault_root: self.vault.as_ref().map(|vault| vault.root.as_path()),
-                        monospace_font: font,
-                    };
-                    self.plugins.show_panel(ordinal, ui, context);
+                    self.plugins.show_panel(ordinal, ui);
                     return;
                 }
                 theme::sidebar_scroll().show(ui, |ui| {
@@ -5546,12 +5501,6 @@ impl NotesApp {
             let mut state =
                 egui::widgets::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
             state.share_undoer_with(&shared);
-            self.plugins
-                .dispatch(&crate::plugins::PluginEvent::NoteContext {
-                    path: &tab.document.path,
-                    text: &tab.document.text,
-                    cursor: state.cursor.char_range(),
-                });
             crate::table_layout::replay_input(ui.ctx(), &tab.document.path);
             let history_key =
                 ui.input(|input| input.key_pressed(Key::Z) || input.key_pressed(Key::Y));
@@ -6495,13 +6444,8 @@ impl NotesApp {
                         for (ordinal, spec) in panel_specs.iter().enumerate() {
                             let tab = (crate::plugins::CORE_PANEL_COUNT + ordinal) as u8;
                             let showing = self.show_right && self.right_tab == tab;
-                            let enabled = !spec.requires_vault || self.vault.is_some();
-                            let panel = ui
-                                .add_enabled_ui(enabled, |ui| {
-                                    theme::icon_toggle(ui, spec.icon, spec.action_tooltip, showing)
-                                        .on_disabled_hover_text("Open a vault first.")
-                                })
-                                .inner;
+                            let panel =
+                                theme::icon_toggle(ui, spec.icon, spec.action_tooltip, showing);
                             crate::ui_probe::record(
                                 ui.ctx(),
                                 format!("toggle-{}", spec.id),
@@ -7888,7 +7832,6 @@ impl NotesApp {
         match command {
             rustidian::commands::PREVIOUS_SECTION => self.section(false),
             rustidian::commands::NEXT_SECTION => self.section(true),
-            rustidian::commands::OPEN_AGENT => self.open_agent(),
             rustidian::commands::OPEN_GRAPH => self.open_global_graph(),
             rustidian::commands::OPEN_LOCAL_GRAPH if self.local_graph_available() => {
                 self.graph.local_open = true;
@@ -8062,7 +8005,7 @@ impl NotesApp {
             "Source editing" => self.set_view(View::Source),
             "Split source and preview" => self.set_view(View::Split),
             "Toggle left sidebar" => self.show_left = !self.show_left,
-            "Toggle right sidebar" if !self.agent_fullscreen() => {
+            "Toggle right sidebar" => {
                 self.show_right = !self.show_right;
             }
             "Switch appearance" => {
@@ -8625,12 +8568,8 @@ impl eframe::App for NotesApp {
         if self.view() != View::Read || self.palette != theme::palette::Palette::Custom {
             self.css_reader.stop();
         }
-        // Only a running feature consumes frame context; plugins decide that
-        // themselves so a vault without an agent gets no `.rustidian` folder.
         self.plugins
             .dispatch(&crate::plugins::PluginEvent::FrameBegin {
-                ctx: &ctx,
-                vault_root: self.vault.as_ref().map(|vault| vault.root.as_path()),
                 input_blocked: self.interaction_blocked(),
             });
         if let Some(due) = self.attention_check {
@@ -8895,30 +8834,10 @@ impl eframe::App for NotesApp {
             self.active = index;
             self.ask(Dialog::SaveCopy);
         }
-        if self.plugins.fullscreen_panel_tab() == Some(self.right_tab) && self.show_right {
-            egui::CentralPanel::default().show(ui, |ui| {
-                if let Some(ordinal) =
-                    (self.right_tab as usize).checked_sub(crate::plugins::CORE_PANEL_COUNT)
-                {
-                    let font = ui
-                        .scope(|ui| {
-                            theme::document_style(ui, self.document_font_size);
-                            egui::TextStyle::Monospace.resolve(ui.style())
-                        })
-                        .inner;
-                    let context = crate::plugins::PanelContext {
-                        vault_root: self.vault.as_ref().map(|vault| vault.root.as_path()),
-                        monospace_font: font,
-                    };
-                    self.plugins.show_panel(ordinal, ui, context);
-                }
-            });
-        } else {
-            self.ribbon(ui);
-            self.sidebar(ui);
-            self.details(ui);
-            self.content(ui);
-        }
+        self.ribbon(ui);
+        self.sidebar(ui);
+        self.details(ui);
+        self.content(ui);
         if let Some(query) = self.editor.search_request.take() {
             self.search = query;
             self.show_left = true;
@@ -9032,9 +8951,6 @@ impl NotesApp {
     }
 
     fn plugin_command_available(&self, command: &str) -> bool {
-        if command == rustidian::commands::OPEN_AGENT {
-            return self.plugins.is_loaded("agent");
-        }
         if command == "Excalidraw: Create new drawing" {
             return self.plugins.is_loaded("drawing");
         }
@@ -9052,28 +8968,10 @@ impl NotesApp {
             self.sidebar_widths[1] = 380.0;
             self.restore_sidebars[1] = true;
         }
-        self.plugins.focus_panel(id);
         self.editor.focus = false;
         self.page_preview.close();
         self.ctx.request_repaint();
         true
-    }
-
-    /// Whether the Agent panel currently owns the whole central area.
-    fn agent_fullscreen(&mut self) -> bool {
-        let agent_tab = self.plugins.panel_tab("agent");
-        agent_tab.is_some() && self.plugins.fullscreen_panel_tab() == agent_tab
-    }
-
-    /// The Agent terminal lives in the right sidebar beside the open note.
-    fn open_agent(&mut self) {
-        if self.vault.is_none() {
-            self.error = Some("Open a vault before using the agent.".into());
-            return;
-        }
-        if !self.open_panel("agent") {
-            self.error = Some("The Agent feature is not available.".into());
-        }
     }
 
     fn plugin_menu_action(&mut self, response: &egui::Response, id: &str) {

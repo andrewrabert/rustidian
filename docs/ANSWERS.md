@@ -12,7 +12,7 @@ Yes. Start with the demo notebook. To try your own notes, open a copy of the fol
 
 Choose **Settings → Appearance → Custom** to paste a stylesheet. The [theme guide](brand/themes/README.md#custom-theme) covers colors, fonts, margins and the optional full CSS reader. For sidebars and shortcuts see [Make it yours](../README.md#make-it-yours) and [Shortcuts](../README.md#shortcuts).
 
-## How do I add drawings or chat tools?
+## How do I add drawings or custom panels?
 
 Open **Settings → Plugins**. You can [install a bundled plugin or choose a separate version](NATIVE_PLUGINS.md#install-update-and-roll-back). You can also [write a Rust sidebar panel](SIDEBAR_PLUGIN.md). Rustidian cannot run Obsidian community plugins.
 

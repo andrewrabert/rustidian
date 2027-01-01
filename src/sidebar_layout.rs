@@ -99,7 +99,7 @@ impl Strip {
         response.context_menu(|ui| {
             theme::menu_style(ui);
             ui.set_min_width(166.0);
-            if matches!(id, "agent" | "drawing") {
+            if id == "drawing" {
                 match plugin_items(ui, id) {
                     Some(PluginAction::Disable) => app.set_plugin_enabled(id, false),
                     Some(PluginAction::Remove) => app.set_plugin_installed(id, false),

@@ -13,10 +13,9 @@ Rustidian implements selected Obsidian-style workflows in native Rust. Full pari
 | Workspace | Tabs, tab dragging, focused-tab navigation, heading jumps, editable command shortcuts, saved layouts, palettes and recent vaults (Desktop and the default vault stay pinned on top until removed from the list; an explicit open restores the pin) |
 | Appearance | [Custom themes](brand/themes/README.md) with native fonts, colors and document layout. Optional browser CSS inside Reading view supports selectors and animations. Obsidian workspace and plugin selectors remain outside the note. |
 | macOS | Native window frame (traffic lights, rounded corners, resize, fullscreen), File actions (Open file, Open folder) in the system menu bar, Command-key shortcut hints and the system UI font for the interface (proportional, semibold, bold and italic); Linux and Windows keep the custom title bar, in-app File menu and bundled interface font |
-| Feature plugins | Agent and Drawboard have separate versioned native executable packages, with Settings install, bundled update, disable and uninstall controls and independent CLI update/rollback. Notes, artwork and saved configuration are preserved. A separate [Rust sidebar interface](SIDEBAR_PLUGIN.md) accepts one explicitly installed custom panel. Other third-party capabilities remain unsupported. See [native packages](NATIVE_PLUGINS.md). |
+| Feature plugins | Drawboard has a separate versioned native executable package, with Settings install, bundled update, disable and uninstall controls and independent CLI update/rollback. Notes, artwork and saved configuration are preserved. A separate [Rust sidebar interface](SIDEBAR_PLUGIN.md) accepts one explicitly installed custom panel. Other third-party capabilities remain unsupported. See [native packages](NATIVE_PLUGINS.md). |
 | Native HTML and media in Markdown | Selected HTML formatting, images, video cards, disclosures, YouTube and other `<iframe>` embeds as open-in-browser cards (YouTube embeds open their watch link; other embeds open their `src`), Mermaid diagrams and LaTeX mathematics; arbitrary browser-rendered HTML is not the rendering model |
 | Existing Obsidian plugins | Unsupported; requires a JavaScript/browser runtime and API adapters |
-| Agent tab | Included for terminal coding agents in the vault; it is not an Obsidian plugin runtime |
 | PDF, Obsidian Canvas, Bases and complete Settings/graph parity | Missing or incomplete |
 
 ## Editing and sharing
@@ -34,6 +33,6 @@ The [Linux window run](https://github.com/MasihMoafi/rustidian/actions/runs/5161
 
 Native checks cover selected Linux X11 workflows; broader Wayland and other-platform coverage remains open. Refer to each release's BUILDINFO and notes for the checks actually performed on its exact executable.
 
-The current lifecycle changes require remote `settings` and `agent-terminal` GUI checks, including active-work cancellation and re-enabling, on the exact candidate before release claims are made.
+The current lifecycle changes require remote `settings` GUI checks, including active-work cancellation and re-enabling, on the exact candidate before release claims are made.
 
 The `reading-links` check covers absolute paths and local file URLs to an unindexed note with a same-named sibling, parent-relative links, wiki links, tab counts and unchanged note bytes.

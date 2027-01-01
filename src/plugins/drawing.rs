@@ -25,13 +25,10 @@ impl Plugin for DrawingPlugin {
     fn document_renderer(&mut self) -> Option<&mut dyn DocumentRenderer> {
         Some(self)
     }
-    fn on_event(&mut self, event: &super::PluginEvent<'_>) {
+    fn on_event(&mut self, event: &super::PluginEvent) {
         match event {
             super::PluginEvent::VaultClosed => self.states.clear(),
-            super::PluginEvent::FrameBegin { input_blocked, .. } => {
-                self.input_blocked = *input_blocked
-            }
-            _ => {}
+            super::PluginEvent::FrameBegin { input_blocked } => self.input_blocked = *input_blocked,
         }
     }
 }

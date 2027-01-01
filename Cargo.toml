@@ -29,11 +29,6 @@ name = "rustidian-drawing-plugin"
 path = "src/bin/drawing_plugin.rs"
 required-features = ["desktop"]
 
-[[bin]]
-name = "rustidian-agent-plugin"
-path = "src/bin/agent_plugin.rs"
-required-features = ["desktop"]
-
 [dependencies]
 egui = { version = "0.37", default-features = false, features = ["serde", "experimental"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
@@ -70,8 +65,6 @@ redb = "=4.4.0"
 imara-diff = { version = "=0.2.0", default-features = false }
 fastrand = "=2.5.0"
 flate2 = "1.1.10"
-portable-pty = "0.9"
-vt100 = "0.16"
 htmd = "=0.6.1"
 
 [dev-dependencies]

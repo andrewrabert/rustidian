@@ -259,8 +259,8 @@ extern "C" fn on_signal(signal: i32) {
 }
 
 /// SIGTERM, SIGHUP and SIGINT close the window the way its close button does,
-/// without asking about unsaved edits, so the Agent terminal and the helper
-/// processes end with it. A second signal, or a window still open five
+/// without asking about unsaved edits, so helper processes end with it. A
+/// second signal, or a window still open five
 /// seconds later, ends the process the way the signal would have. Signals
 /// the launch ignored (nohup, a background job) stay ignored.
 pub fn close_on_signals(ctx: egui::Context) {

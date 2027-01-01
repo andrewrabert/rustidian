@@ -19,7 +19,7 @@ When the computers are on the same network, Syncthing can usually connect direct
 
 Syncthing synchronizes the vault folder itself: notes, attachments, subfolders, creations, edits, renames and deletions. Files such as `.obsidian` settings inside the vault also synchronize because they are ordinary files, although Rustidian reads only selected Obsidian settings.
 
-Rustidian's own settings, open tabs, workspaces, recovery snapshots and Agent sessions live outside the vault and do not synchronize. Each computer keeps its own application state. Unsaved editor buffers cannot synchronize because they exist only in memory.
+Rustidian's own settings, open tabs, workspaces and recovery snapshots live outside the vault and do not synchronize. Each computer keeps its own application state. Unsaved editor buffers cannot synchronize because they exist only in memory.
 
 ## When the same note changes elsewhere
 

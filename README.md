@@ -49,20 +49,19 @@ The launch figures are medians from ten warm starts with matching 100-note folde
 | Organize a vault | Wiki links, backlinks, tags, aliases, properties, bookmarks, daily notes and templates |
 | [Search and explore](#explore-your-notes) | Quick search, embedded queries, local and global graphs, filters, color groups and animated history |
 | [Draw and diagram](#drawboard) | Editable Excalidraw files, region fills, alignment tools, charts from tables, Mermaid and equations |
-| [Work with an agent](#native-plugins) | Open Codex, Claude Code or Elpis beside your notes with **Ctrl+Shift+A** |
 | [Customize the workspace](#make-it-yours) | Saved layouts, draggable tabs, configurable shortcuts, eight built-in palettes, custom colors and system appearance |
 | [Protect edits](#compatibility) | Autosave, recovery, conflict detection and the option to save a separate copy |
-| [Extend the app](#how-rustidian-works) | Two native plugins run in separate processes and can be updated or rolled back independently |
+| [Extend the app](#how-rustidian-works) | Native plugins run in separate processes and can be updated or rolled back independently |
 
 **Coming from Obsidian?** Keep Obsidian handy for Canvas, Bases and community plugins. [Check compatibility before switching](docs/PARITY.md).
 
 ## How Rustidian works
 
-This diagram was drawn in Drawboard. The desktop app indexes links, watches the folder and writes changes to disk. Drawboard and Agent send their interface back to the app.
+This diagram was drawn in Drawboard. The desktop app indexes links, watches the folder and writes changes to disk. Drawboard sends its interface back to the app.
 
 Follow the pink arrows from **Workspace** to **Vault folder** to see how a note gets saved. The green arrows show how Rustidian picks up changes you make in another editor.
 
-![Rustidian system architecture. The desktop app owns the vault index and writes notes to disk. Drawboard and Agent each run in a separate process.](docs/images/rustidian-architecture.png)
+![Rustidian system architecture. The desktop app owns the vault index and writes notes to disk. Drawboard runs in a separate process.](docs/images/rustidian-architecture.png)
 
 [Full-size image](docs/images/rustidian-architecture.png) · [Plugin guide](docs/NATIVE_PLUGINS.md)
 
@@ -113,7 +112,7 @@ For one note, choose **Open local graph**. Raise **Depth** to follow links furth
 
 Have a Rust backend that needs a user interface? [Build a custom sidebar panel](docs/SIDEBAR_PLUGIN.md) with the word-count example.
 
-On Linux, install **Agent** or **Drawboard** in **Settings → Plugins**. Each runs with your account’s permissions. [Update or roll back one plugin](docs/NATIVE_PLUGINS.md) while keeping your notes and settings.
+On Linux, install **Drawboard** in **Settings → Plugins**. It runs with your account’s permissions. [Update or roll back a plugin](docs/NATIVE_PLUGINS.md) while keeping your notes and settings.
 
 ## Compatibility
 

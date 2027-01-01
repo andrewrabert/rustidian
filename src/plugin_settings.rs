@@ -131,12 +131,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(read(folder.path()).unwrap().disabled, Vec::<String>::new());
         let stored = Stored {
-            disabled: vec!["agent".into()],
+            disabled: vec!["sidebar".into()],
             removed: vec!["drawing".into()],
         };
         write(folder.path(), &stored).unwrap();
         let read_back = read(folder.path()).unwrap();
-        assert_eq!(read_back.disabled, vec!["agent"]);
+        assert_eq!(read_back.disabled, vec!["sidebar"]);
         assert_eq!(read_back.removed, vec!["drawing"]);
         write(folder.path(), &Stored::default()).unwrap();
         assert_eq!(read(folder.path()).unwrap().disabled, Vec::<String>::new());
@@ -146,9 +146,9 @@ mod tests {
     fn old_disabled_only_state_still_loads() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(file(folder.path()).parent().unwrap()).unwrap();
-        std::fs::write(file(folder.path()), br#"{"disabled":["agent"]}"#).unwrap();
+        std::fs::write(file(folder.path()), br#"{"disabled":["drawing"]}"#).unwrap();
         let stored = read(folder.path()).unwrap();
-        assert_eq!(stored.disabled, vec!["agent"]);
+        assert_eq!(stored.disabled, vec!["drawing"]);
         assert!(stored.removed.is_empty());
     }
 
@@ -159,7 +159,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"{invalid").unwrap();
 
-        assert!(change_at(directory.path(), "agent", None, Some(true)).is_err());
+        assert!(change_at(directory.path(), "drawing", None, Some(true)).is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"{invalid");
     }
 }

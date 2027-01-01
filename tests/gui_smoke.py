@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--default-vault", action="store_true", help="Test an extracted executable beside its sample vault, without a vault argument")
     parser.add_argument("--open-file", choices=["md", "txt", "rs", "py", "html", "json", "toml"], help="Check opening and saving an individual document")
     parser.add_argument("--scroll-document", type=Path, help="Read-only source copied into the private scrolling fixture")
-    parser.add_argument("--section", choices=["all", "html-media", "view-modes", "narrow-html", "html-import", "system-open", "system-theme", "graph", "graph-relationships", "graph-state", "graph-animation", "sidebar-boundary", "toolbar-fill", "middle-pan", "agent-terminal", "chat-clipboard", "lifecycle", "quit", "idle-cpu", "emoji", "properties", "images", "tasks", "large-search", "folders", "folder-create", "watch-limit", "instance", "speed", "explorer", "explorer-multi", "reveal", "vault-switch", "vaults", "desktop-vault", "tab-state", "file-toolbar", "folding", "typography", "font-controls", "font-families", "visual-controls", "home-note", "settings", "code", "tab-overflow", "tab-drag", "list-indent", "list-enter", "external-rename", "customize", "rename-unsupported", "delimiter-pairs", "image-import", "note-dialogs", "syntax", "sidebar-keys", "large-folders", "tree-scroll", "context-menu", "keyboard-focus", "reading-code", "tables", "inline-styles", "table-edit", "table-links", "table-input", "table-resize", "table-edges", "table-layout", "table-select", "chrome-spacing", "find-navigation", "trash-options", "palettes", "custom-theme", "callouts", "persian", "attachments", "bookmarks", "essential", "colors", "native-highlights", "page-preview", "quick-ranking", "quick-create", "navigation", "hover", "title", "scrolling", "diagrams", "math", "chrome", "note-aids", "note-creators", "tab-actions", "tab-restore", "tab-close-menu", "link-fragments", "block-completion", "note-embeds", "backlink-context", "file-copy", "folder-copy", "file-move", "drag-move", "explorer-order", "workspaces", "recovery", "palette-queued", "unicode-queued", "undo", "drawing", "drawing-gestures", "drawing-library", "drawing-tools"], default="all")
+    parser.add_argument("--section", choices=["all", "html-media", "view-modes", "narrow-html", "html-import", "system-open", "system-theme", "graph", "graph-relationships", "graph-state", "graph-animation", "sidebar-boundary", "toolbar-fill", "middle-pan", "lifecycle", "quit", "idle-cpu", "emoji", "properties", "images", "tasks", "large-search", "folders", "folder-create", "watch-limit", "instance", "speed", "explorer", "explorer-multi", "reveal", "vault-switch", "vaults", "desktop-vault", "tab-state", "file-toolbar", "folding", "typography", "font-controls", "font-families", "visual-controls", "home-note", "settings", "code", "tab-overflow", "tab-drag", "list-indent", "list-enter", "external-rename", "customize", "rename-unsupported", "delimiter-pairs", "image-import", "note-dialogs", "syntax", "sidebar-keys", "large-folders", "tree-scroll", "context-menu", "keyboard-focus", "reading-code", "tables", "inline-styles", "table-edit", "table-links", "table-input", "table-resize", "table-edges", "table-layout", "table-select", "chrome-spacing", "find-navigation", "trash-options", "palettes", "custom-theme", "callouts", "persian", "attachments", "bookmarks", "essential", "colors", "native-highlights", "page-preview", "quick-ranking", "quick-create", "navigation", "hover", "title", "scrolling", "diagrams", "math", "chrome", "note-aids", "note-creators", "tab-actions", "tab-restore", "tab-close-menu", "link-fragments", "block-completion", "note-embeds", "backlink-context", "file-copy", "folder-copy", "file-move", "drag-move", "explorer-order", "workspaces", "recovery", "palette-queued", "unicode-queued", "undo", "drawing", "drawing-gestures", "drawing-library", "drawing-tools"], default="all")
     parser.add_argument("--report-dir", type=Path, help="Retain this run in a separate evidence directory")
     parser._option_string_actions["--section"].choices += ["sidebar-plugin", "css-reader", "startup", "reading-links", "drawing-menu", "large-files", "everyday", "background-io", "quiet-warning", "html-standalone", "deletion-undo", "deletion-storage", "quiet-errors"]
     args = parser.parse_args()
@@ -284,9 +284,6 @@ def main():
 
         if args.section == "css-reader":
             environment["TMPDIR"] = str(base)
-        if args.section in ("agent-terminal", "chat-clipboard", "lifecycle"):
-            import agent_terminal_checks
-            agent_terminal_checks.prepare(base, environment)
         if args.section == "idle-cpu":
             environment["RUSTIDIAN_FRAME_LOG"] = str(base / "frames.log")
             # Enough text that re-reading the whole vault is measurable.
@@ -4518,7 +4515,6 @@ int rename(const char *source, const char *destination) {
                     window = ready_window()
 
                 assert absent("toggle-sidebar") and not active.exists()
-                control_bounds("toggle-agent")
                 settings()
                 click_control("plugin-import")
                 click_control("plugin-import-path")
@@ -4531,7 +4527,6 @@ int rename(const char *source, const char *destination) {
                 assert active.read_text().strip() == "1.0.0"
                 capture("native-sidebar-installed.png")
                 key("Escape")
-                control_bounds("toggle-agent")
                 timings = {"installed": launch_panel()}
                 run_button(0)
                 click_control("word-count:input")
@@ -4539,7 +4534,7 @@ int rename(const char *source, const char *destination) {
                 assert absent("word-count:result:0")
                 run_button(3)
                 capture("native-sidebar-count.png")
-                results.append("The separately built package needed confirmation, then the native custom panel counted zero and three words beside the Agent tab")
+                results.append("The separately built package needed confirmation, then the native custom panel counted zero and three words")
 
                 click_control("word-count:input")
                 key("ctrl+a")
@@ -4557,7 +4552,6 @@ int rename(const char *source, const char *destination) {
                 click_control("settings-plugin:sidebar")
                 key("Escape")
                 assert absent("toggle-sidebar")
-                control_bounds("toggle-agent")
                 assert active.exists()
                 launch_again()
                 assert absent("toggle-sidebar")
@@ -4574,12 +4568,10 @@ int rename(const char *source, const char *destination) {
                 click_control("settings-plugin-delete:sidebar")
                 key("Escape")
                 assert absent("toggle-sidebar") and not active.exists() and not (installed / "versions").exists()
-                control_bounds("toggle-agent")
                 launch_again()
                 assert absent("toggle-sidebar")
-                control_bounds("toggle-agent")
                 assert {p: p.read_bytes() for p in fixture.rglob("*.md")} == original
-                results.append("Uninstall survived restart, left Agent available and preserved every Markdown file")
+                results.append("Uninstall survived restart and preserved every Markdown file")
 
             def css_reader_checks():
                 nonlocal app, window
@@ -8972,29 +8964,7 @@ int rename(const char *source, const char *destination) {
                 results.append("SIGTERM closed both new windows and the title-bar X ended the first window's process")
 
             def lifecycle_checks():
-                # 28 Oct: Rustidian processes Masih could not see kept running, and windows
-                # closed without saying why. Every way of closing must end the window's
-                # agent with it and name its source in app.log.
                 nonlocal app, window
-                agents = base / "agent-terminal" / "bin"
-
-                def stand_ins():
-                    """The stand-in agent and the children it keeps in its process group."""
-                    found = []
-                    for entry in Path("/proc").iterdir():
-                        if entry.name.isdigit():
-                            try:
-                                if str(agents).encode() in (entry / "cmdline").read_bytes():
-                                    found.append(int(entry.name))
-                            except OSError:
-                                pass
-                    return found
-
-                def wait(predicate, reason, timeout=8):
-                    deadline = time.monotonic() + timeout
-                    while not predicate():
-                        assert time.monotonic() < deadline, reason
-                        time.sleep(.05)
 
                 def title_bar():
                     # click_control would assert the app still runs after the click.
@@ -9010,40 +8980,31 @@ int rename(const char *source, const char *destination) {
                         app = launch_app(launch_command)
                         window = ready_window()
                     title_contains("Home")
-                    xdo("key", "--clearmodifiers", "ctrl+shift+a")
-                    wait(lambda: stand_ins() and control_bounds("terminal-pid", required=False), "The Agent tab did not start its agent")
-                    wait(lambda: control_bounds("terminal-focused")[0] == 1, "The Agent tab did not focus its terminal")
                     started = app_log.stat().st_size
                     closed = time.monotonic()
                     close()
-                    deadline, gone = closed + 3, {}
+                    deadline, gone = closed + 3, None
                     while time.monotonic() < deadline:
-                        for name, alive in (("rustidian", app.poll() is None or sandbox_apps()), ("agent", stand_ins())):
-                            if not alive:
-                                gone.setdefault(name, time.monotonic() - closed)
-                        if len(gone) == 2:
+                        if app.poll() is not None and not sandbox_apps():
+                            gone = time.monotonic() - closed
                             break
                         time.sleep(.05)
-                    ended = max(gone.values(), default=3.0)
-                    left = {"rustidian": sandbox_apps(), "agent": stand_ins()}
+                    left = sandbox_apps()
                     with app_log.open() as lines:
                         lines.seek(started)
                         logged = [line.strip() for line in lines if line.startswith("close:")]
-                    problems = ([f"processes outlived the window by 3 s: {left}"] if any(left.values()) else []) + (
+                    problems = ([f"processes outlived the window by 3 s: {left}"] if left else []) + (
                         [f"app.log said {logged}"] if logged != [f"close: {source}"] else [])
                     if problems:
                         failures.append(f"{source}: " + "; ".join(problems))
-                        # Only this run's own processes: the sandbox's agent and Rustidian.
-                        for pid in left["agent"] + left["rustidian"]:
+                        for pid in left:
                             try:
                                 os.kill(pid, signal.SIGKILL)
                             except ProcessLookupError:
                                 pass
                         app.wait(timeout=10)
                     else:
-                        results.append(f"Closing by {source} with the Agent tab running ended Rustidian (exit {app.returncode}) after "
-                                       f"{gone.get('rustidian', 3.0):.2f} s and the agent after {gone.get('agent', 3.0):.2f} s; "
-                                       f"app.log said 'close: {source}'")
+                        results.append(f"Closing by {source} ended Rustidian (exit {app.returncode}) after {gone:.2f} s; app.log said 'close: {source}'")
                 assert not failures, failures
 
             def quit_checks():
@@ -11031,13 +10992,6 @@ int rename(const char *source, const char *destination) {
                     held = base / "quiet-held-history"
                     history.rename(held)
                     history.write_text("blocked history directory")
-                    previous = {"PATH": environment.get("PATH")}
-                    bin_dir = base / "quiet-bin"
-                    bin_dir.mkdir()
-                    agent = bin_dir / "elpis"
-                    agent.write_text("#!/bin/sh\nexec sleep 90\n")
-                    agent.chmod(0o755)
-                    environment["PATH"] = str(bin_dir) + ":/usr/bin:/bin"
                     try:
                         app = launch_app(launch_command)
                         window = ready_window()
@@ -11048,44 +11002,11 @@ int rename(const char *source, const char *destination) {
                             command("Refresh vault")
                             assert not control_bounds("error-notice", required=False), "History initialization kept refilling the notice"
                         results.append("Failed history initialization at startup warned once and remained silent through later frames and three rescans")
-                        # Start the external plugin normally. Limit only its ability to
-                        # create a second terminal, leaving the host and first chat intact.
-                        import resource
-                        key("ctrl+shift+a")
-                        child = int(control_bounds("terminal-pid")[0])
-                        plugin = int(Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[1])
-                        assert Path(f"/proc/{plugin}/exe").resolve().name == "rustidian-agent-plugin"
-                        assert int(Path(f"/proc/{plugin}/stat").read_text().rsplit(")", 1)[1].split()[1]) == app.pid
-                        def fail_terminal():
-                            limits = resource.prlimit(plugin, resource.RLIMIT_NPROC)
-                            resource.prlimit(plugin, resource.RLIMIT_NPROC, (0, limits[1]))
-                            try:
-                                key("ctrl+shift+t")
-                                control_bounds("error-notice")
-                            finally:
-                                resource.prlimit(plugin, resource.RLIMIT_NPROC, limits)
-                            xdo("mousemove", "--window", window, "20", "400")
-                            pause()
-                            small_notice()
-                            assert "Couldn’t start" in message(), message()
-
-                        fail_terminal()
-                        capture("native-quiet-errors-terminal.png")
-                        faded()
-                        fail_terminal()
-                        faded()
-                        key("ctrl+shift+a")
-                        results.append("A terminal launch failure warned once outside the terminal; opening a fresh chat gave fresh feedback and both notices expired")
                     finally:
                         app.terminate()
                         app.wait(timeout=5)
                         history.unlink()
                         held.rename(history)
-                        for name, value in previous.items():
-                            if value is None:
-                                environment.pop(name, None)
-                            else:
-                                environment[name] = value
                         app = launch_app(launch_command)
                         window = ready_window()
 
@@ -12637,9 +12558,7 @@ int rename(const char *source, const char *destination) {
                     control_bounds("button:New Excalidraw drawing")
                     command("Open settings")
                     click_control("settings-page:Plugins")
-                    switches = [control_bounds(f"settings-plugin:{name}") for name in
-                                ("drawing", "agent")]
-                    assert max(bounds[2] for bounds in switches) - min(bounds[2] for bounds in switches) <= 1, switches
+                    control_bounds("settings-plugin:drawing")
                     capture("package-switches.png")
                     click_control("settings-plugin-more:drawing")
                     control_bounds("settings-plugin-update:drawing")
@@ -12662,14 +12581,12 @@ int rename(const char *source, const char *destination) {
                 window = ready_window()
                 choices = json.loads((base / "state/rustidian/plugins.json").read_text())
                 assert sorted(choices["disabled"]) == disabled and not choices["removed"], choices
-                control_bounds("toggle-agent")
                 assert not control_bounds("button:New Excalidraw drawing", required=False)
                 for dark in (True, False):
                     set_theme(dark)
                     command("Open settings")
                     click_control("settings-page:Plugins")
-                    control_bounds("settings-plugin:agent")
-                    capture(f"agent-only-{'dark' if dark else 'light'}.png")
+                    control_bounds("settings-plugin:drawing")
                     if not dark:
                         xdo("windowsize", window, "820", "640")
                         pause()
@@ -12685,9 +12602,6 @@ int rename(const char *source, const char *destination) {
                         xdo("windowsize", window, "1440", "960")
                         pause()
                     key("Escape")
-                key("ctrl+shift+a")
-                control_bounds("agent-terminal")
-                results.append("After restarting with only Agent enabled, Control+Shift+A opened chat")
 
             def everyday_checks():
                 nonlocal app, window
@@ -12989,79 +12903,15 @@ int rename(const char *source, const char *destination) {
                 assert note.read_text() == original
                 results.append("Sidebar shortcuts hide individually or all together, survive restart and can be restored through the command palette; failed writes retain the previous choice without editing the note")
 
-                assert control_bounds("toggle-agent", required=False)
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:agent");key("Escape")
-                assert not control_bounds("toggle-agent", required=False)
-                key("ctrl+shift+a")
-                assert not control_bounds("agent-terminal", required=False)
-                plugins_state=base/"state/rustidian/plugins.json"
-                assert "agent" in json.loads(plugins_state.read_text())["disabled"]
-                capture("native-settings-plugin-agent-disabled.png")
-                confirm_quit();app.wait(timeout=5)
-                app=launch_app(launch_command);window=ready_window()
-                assert not control_bounds("toggle-agent", required=False)
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:agent");key("Escape")
-                assert control_bounds("toggle-agent", required=False)
-                click_control("toggle-agent")
-                assert control_bounds("agent-terminal", required=False)
-                click_control("toggle-agent")
-                capture("native-settings-plugin-agent-restored.png")
-                assert note.read_text()==original
-                results.append("Settings → Plugins removed the Agent tab and launcher, blocked its shortcut across a real restart, then restored the panel without touching note bytes")
-
                 open_note("Agent family map.excalidraw")
                 drawing_sample=fixture/"Projects/Agent family map.excalidraw.md"
                 drawing_bytes=drawing_sample.read_bytes()
+                plugins_state=base/"state/rustidian/plugins.json"
                 assert control_bounds("drawing-canvas")
                 command("Open settings");click_control("settings-page:Plugins")
-                for plugin in ("drawing","agent"):
-                    assert control_bounds("settings-plugin:"+plugin), plugin
+                assert control_bounds("settings-plugin:drawing")
                 capture("native-settings-plugin-catalog.png")
                 key("Escape")
-
-                click_control("toggle-agent")
-                assert control_bounds("agent-terminal",required=False)
-                click_control("toggle-agent","3")
-                menu_bounds=control_bounds("plugin-disable:agent")
-                assert control_bounds("plugin-remove:agent")
-                assert 35<=menu_bounds[2]-menu_bounds[0]<=130 and menu_bounds[3]-menu_bounds[1]<=32,menu_bounds
-                capture("native-settings-plugin-agent-disable-menu.png")
-                click_control("plugin-disable:agent",hold=.15)
-                assert not control_bounds("toggle-agent",required=False)
-                assert not control_bounds("agent-terminal",required=False)
-                assert "agent" in json.loads(plugins_state.read_text())["disabled"]
-                capture("native-settings-plugin-agent-right-click-disabled.png")
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:agent");key("Escape")
-                assert control_bounds("toggle-agent")
-                assert "agent" not in json.loads(plugins_state.read_text())["disabled"]
-                results.append("Right-clicking the Agent icon showed a compact Disable menu; disabling hid the open panel and launcher immediately, and Settings → Plugins re-enabled it")
-
-                # The Agent icon inside the sidebar is a separate control from
-                # the top launcher and must expose the same lifecycle actions.
-                for action in ("disable", "remove"):
-                    click_control("toggle-agent")
-                    assert control_bounds("panel:agent")
-                    click_control("panel:agent", "3")
-                    assert control_bounds("plugin-disable:agent")
-                    assert control_bounds("plugin-remove:agent")
-                    capture(f"native-settings-plugin-agent-sidebar-{action}-menu.png")
-                    click_control(f"plugin-{action}:agent", hold=.15)
-                    assert not control_bounds("panel:agent", required=False)
-                    assert not control_bounds("toggle-agent", required=False)
-                    state=json.loads(plugins_state.read_text())
-                    assert "agent" in state["disabled" if action == "disable" else "removed"]
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin:agent" if action == "disable" else "settings-plugin-install:agent")
-                    key("Escape")
-                    assert control_bounds("toggle-agent")
-                    click_control("toggle-agent")
-                    assert control_bounds("panel:agent")
-                    click_control("toggle-agent")
-                    assert note.read_text()==original and drawing_sample.read_bytes()==drawing_bytes
-                results.append("The Agent sidebar tab offered Disable and Uninstall; both removed its controls and Settings restored them without changing note or drawing bytes")
 
                 def right_click_remove(icon,plugin):
                     click_control(icon,"3")
@@ -13074,11 +12924,9 @@ int rename(const char *source, const char *destination) {
                     click_control("settings-plugin-install:"+plugin);key("Escape")
                     assert control_bounds(icon)
                     assert plugin not in json.loads(plugins_state.read_text())["removed"]
-                for icon,plugin in (("toggle-agent","agent"),
-                                    ("button:New Excalidraw drawing","drawing")):
-                    right_click_remove(icon,plugin)
+                right_click_remove("button:New Excalidraw drawing","drawing")
                 assert drawing_sample.read_bytes()==drawing_bytes and note.read_text()==original
-                results.append("Both plugin icons offered Disable and Uninstall; uninstall and install restored each control without changing the note or drawing")
+                results.append("The Drawboard plugin icon offered Disable and Uninstall; uninstall and install restored the control without changing the note or drawing")
 
                 assert control_bounds("button:New Excalidraw drawing")
                 command("Open settings");click_control("settings-page:Plugins")
@@ -13107,24 +12955,6 @@ int rename(const char *source, const char *destination) {
                 assert drawing_sample.read_bytes()==drawing_bytes
                 capture("native-settings-plugin-drawing-installed.png")
                 results.append("Deleting Drawing removed its canvas, creation button and command across a real restart; installing restored the latest built-in Drawing without changing the drawing bytes")
-
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin-delete:agent");key("Escape")
-                assert not control_bounds("toggle-agent",required=False)
-                assert "agent" in json.loads(plugins_state.read_text())["removed"]
-                key("ctrl+p");type_text("Agent")
-                assert not control_bounds("command:Agent: Open agent tab",required=False)
-                key("Escape")
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin-install:agent");key("Escape")
-                assert control_bounds("toggle-agent",required=False)
-                assert "agent" not in json.loads(plugins_state.read_text())["removed"]
-                key("ctrl+p");type_text("Agent")
-                assert control_bounds("command:Agent: Open agent tab")
-                key("Escape")
-                capture("native-settings-plugin-agent-installed.png")
-                assert note.read_text()==original
-                results.append("Deleting Agent removed its launcher and installing restored it immediately without touching note bytes")
 
                 open_note("Settings controls")
                 size=round(control_bounds("document-font-size")[0])
@@ -20175,17 +20005,6 @@ int rename(const char *source, const char *destination) {
                 large_search_checks()
                 (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2)+"\n")
                 print(json.dumps({"status": "passed", "checks": len(results), "section": "large-search"}))
-                return
-            if args.section in ("agent-terminal", "chat-clipboard"):
-                import agent_terminal_checks
-                def relaunch():
-                    nonlocal app, window
-                    app = launch_app(launch_command)
-                    window = ready_window()
-                    return app
-                agent_terminal_checks.run(dict(locals(), relaunch=relaunch))
-                (reports / "gui-results.json").write_text(json.dumps({"checks":results,"status":"passed"},indent=2)+"\n")
-                print(json.dumps({"status":"passed","checks":len(results),"section":args.section}))
                 return
             if args.section in ("hover", "title", "scrolling", "diagrams", "math"):
                 {"hover":hover_checks, "title":title_checks, "scrolling":scrolling_checks, "diagrams":diagram_checks, "math":math_checks}[args.section]()

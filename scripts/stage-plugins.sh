@@ -3,7 +3,7 @@
 set -euo pipefail
 dir=${1:?binary directory}
 version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
-for id in drawing agent; do
+for id in drawing; do
     binary="$dir/rustidian-$id-plugin"
     digest=$(sha256sum "$binary" | cut -c1-12)
     python3 scripts/package-plugin.py --binary "$binary" --output "$dir/plugins/$id" \

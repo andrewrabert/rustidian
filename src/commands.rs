@@ -28,7 +28,6 @@ pub const OPEN_FILE: &str = "Open file…";
 pub const OPEN_FOLDER: &str = "Open folder…";
 pub const OPEN_FILE_SHORTCUT: &str = "Ctrl+Shift+O";
 pub const OPEN_FOLDER_SHORTCUT: &str = "Ctrl+Alt+O";
-pub const OPEN_AGENT: &str = "Agent: Open agent tab";
 pub const OPEN_GRAPH: &str = "Graph view: Open graph view";
 pub const OPEN_HOME: &str = "Home note: Open home note";
 pub const OPEN_HOME_SHORTCUT: &str = "Ctrl+Alt+H";
@@ -73,11 +72,6 @@ pub const ALL: &[Command] = &[
     Command {
         name: OPEN_FOLDER,
         shortcut: OPEN_FOLDER_SHORTCUT,
-        scope: Scope::Global,
-    },
-    Command {
-        name: OPEN_AGENT,
-        shortcut: "Ctrl+Shift+A",
         scope: Scope::Global,
     },
     Command {

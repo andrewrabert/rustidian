@@ -1460,7 +1460,7 @@ fn reading_menu(
     }
 }
 
-/// Consume exactly Ctrl+A, leaving Ctrl+Shift+A to the agent shortcut.
+/// Consume exactly Ctrl+A.
 fn take_select_all_key(ui: &egui::Ui) -> bool {
     ui.input_mut(|input| {
         let index = input.events.iter().position(|event| {

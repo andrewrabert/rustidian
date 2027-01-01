@@ -15,7 +15,7 @@ pub const SHORTCUTS: [(&str, &str); 9] = [
     ("commands", "Commands"),
 ];
 
-pub const EXTRA_SHORTCUTS: [(&str, &str); 9] = [
+pub const EXTRA_SHORTCUTS: [(&str, &str); 8] = [
     ("files", "Files"),
     ("search", "Search"),
     ("bookmarks", "Bookmarks"),
@@ -23,7 +23,6 @@ pub const EXTRA_SHORTCUTS: [(&str, &str); 9] = [
     ("outline", "Outline"),
     ("backlinks", "Backlinks"),
     ("outgoing", "Outgoing links"),
-    ("agent", "Agent"),
     ("settings", "Settings"),
 ];
 

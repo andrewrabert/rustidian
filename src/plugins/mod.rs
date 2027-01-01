@@ -5,7 +5,6 @@
 //! contributions are capabilities rather than hard-coded calls in the shell.
 //! Removing a plugin removes every capability it contributed; `unload` is the
 //! feature's place to stop external work before that happens.
-mod agent;
 mod drawing;
 mod sidebar;
 
@@ -14,8 +13,6 @@ use eframe::egui;
 use rustidian::vault::Document;
 use std::path::{Path, PathBuf};
 
-pub use agent::AgentPlugin;
-pub use agent::focus_id as agent_focus_id;
 pub use drawing::DrawingPlugin;
 
 /// Static built-in plugin catalog entry. Built-in versions move with the app,
@@ -28,20 +25,12 @@ pub struct PluginInfo {
     pub version: &'static str,
 }
 
-pub const BUILT_IN_PLUGINS: [PluginInfo; 2] = [
-    PluginInfo {
-        id: "drawing",
-        name: "Drawboard",
-        description: "Open and edit Excalidraw drawings inside the vault.",
-        version: env!("CARGO_PKG_VERSION"),
-    },
-    PluginInfo {
-        id: "agent",
-        name: "Agent",
-        description: "Run coding-agent chats in the right sidebar.",
-        version: env!("CARGO_PKG_VERSION"),
-    },
-];
+pub const BUILT_IN_PLUGINS: [PluginInfo; 1] = [PluginInfo {
+    id: "drawing",
+    name: "Drawboard",
+    description: "Open and edit Excalidraw drawings inside the vault.",
+    version: env!("CARGO_PKG_VERSION"),
+}];
 
 /// The optional slot is populated only by an explicitly installed package.
 pub const SIDEBAR: PluginInfo = PluginInfo {
@@ -58,7 +47,6 @@ pub fn catalog() -> impl Iterator<Item = PluginInfo> {
 pub fn built_in_plugin(id: &str) -> Option<Box<dyn Plugin>> {
     match id {
         "drawing" => Some(Box::new(DrawingPlugin::default())),
-        "agent" => Some(Box::new(AgentPlugin::default())),
         id if id == SIDEBAR.id => Some(Box::new(sidebar::Sidebar::default())),
         _ => None,
     }
@@ -78,25 +66,12 @@ pub struct PanelSpec {
     pub action_tooltip: &'static str,
     /// The narrowest editor width that may remain while this panel is open.
     pub minimum_editor_width: f32,
-    /// Whether the shell may open the panel before a vault is loaded.
-    pub requires_vault: bool,
-}
-
-/// Narrow context a sidebar plugin needs. It deliberately is not the whole
-/// application: feature plugins receive capabilities, not shell ownership.
-pub struct PanelContext<'a> {
-    pub vault_root: Option<&'a Path>,
-    pub monospace_font: egui::FontId,
 }
 
 pub trait SidebarPanel {
     fn spec(&self) -> PanelSpec;
-    fn show(&mut self, ui: &mut egui::Ui, context: PanelContext<'_>);
+    fn show(&mut self, ui: &mut egui::Ui);
     fn raw_input(&mut self, _ctx: &egui::Context, _raw: &mut egui::RawInput) {}
-    fn focus(&mut self) {}
-    fn fullscreen(&self) -> bool {
-        false
-    }
 }
 
 /// How a document plugin wants the shell to continue after its hook.
@@ -122,24 +97,12 @@ pub trait DocumentRenderer {
     ) -> DocumentRender;
 }
 
-/// Typed events the shell publishes to plugins. These are borrowed facts about
-/// the current frame; plugins must copy anything they need to keep.
-pub enum PluginEvent<'a> {
+/// Typed events the shell publishes to plugins.
+pub enum PluginEvent {
     /// The shell is about to replace or close the current vault.
     VaultClosed,
-    /// Beginning of a UI frame. Agent-like features use this to flush cheap
-    /// context only when they are actually running.
-    FrameBegin {
-        ctx: &'a egui::Context,
-        vault_root: Option<&'a Path>,
-        input_blocked: bool,
-    },
-    /// The visible note, cursor line and selection changed or were redrawn.
-    NoteContext {
-        path: &'a Path,
-        text: &'a str,
-        cursor: Option<egui::text::CCursorRange>,
-    },
+    /// Beginning of a UI frame.
+    FrameBegin { input_blocked: bool },
 }
 
 /// One internal feature plugin. Capabilities are queried through the trait
@@ -154,7 +117,7 @@ pub trait Plugin {
     }
     /// Stop external resources before the contribution object disappears.
     fn unload(&mut self) {}
-    fn on_event(&mut self, _event: &PluginEvent<'_>) {}
+    fn on_event(&mut self, _event: &PluginEvent) {}
     fn sidebar_panel(&mut self) -> Option<&mut dyn SidebarPanel> {
         None
     }
@@ -247,7 +210,7 @@ impl PluginHost {
         true
     }
 
-    pub fn dispatch(&mut self, event: &PluginEvent<'_>) {
+    pub fn dispatch(&mut self, event: &PluginEvent) {
         for plugin in &mut self.plugins {
             plugin.on_event(event);
         }
@@ -303,41 +266,12 @@ impl PluginHost {
         (CORE_PANEL_COUNT - 1 + self.panel_specs().len()) as u8
     }
 
-    pub fn show_panel(
-        &mut self,
-        ordinal: usize,
-        ui: &mut egui::Ui,
-        context: PanelContext<'_>,
-    ) -> bool {
+    pub fn show_panel(&mut self, ordinal: usize, ui: &mut egui::Ui) -> bool {
         let Some(panel) = self.panel_at(ordinal) else {
             return false;
         };
-        panel.show(ui, context);
+        panel.show(ui);
         true
-    }
-
-    pub fn focus_panel(&mut self, id: &str) -> bool {
-        let Some(index) = self.panel_index(id) else {
-            return false;
-        };
-        let Some(panel) = self.panel_at(index) else {
-            return false;
-        };
-        panel.focus();
-        true
-    }
-
-    pub fn fullscreen_panel_tab(&mut self) -> Option<u8> {
-        let mut ordinal = 0;
-        for plugin in &mut self.plugins {
-            if let Some(panel) = plugin.sidebar_panel() {
-                if panel.fullscreen() {
-                    return Some((CORE_PANEL_COUNT + ordinal) as u8);
-                }
-                ordinal += 1;
-            }
-        }
-        None
     }
 
     pub fn raw_input_panel(
@@ -403,7 +337,7 @@ mod tests {
         fn name(&self) -> &'static str {
             "Dummy"
         }
-        fn on_event(&mut self, event: &PluginEvent<'_>) {
+        fn on_event(&mut self, event: &PluginEvent) {
             if matches!(event, PluginEvent::VaultClosed) {
                 self.events.fetch_add(1, Ordering::Relaxed);
             }
@@ -428,7 +362,7 @@ mod tests {
     #[test]
     fn built_in_reinsertion_restores_catalog_order() {
         let _lifecycle = crate::plugins::lifecycle_test_lock();
-        let mut host = PluginHost::built_in(&[SIDEBAR.id.into()], &[]).unwrap();
+        let mut host = PluginHost::built_in(&[], &[]).unwrap();
         assert!(host.unload("drawing"));
         let plugin = built_in_plugin("drawing").unwrap();
         host.load_built_in(plugin).unwrap();
@@ -437,32 +371,19 @@ mod tests {
             .iter()
             .map(|plugin| plugin.id())
             .collect::<Vec<_>>();
-        assert_eq!(ids, vec!["drawing", "agent"]);
+        assert_eq!(ids, vec!["drawing", SIDEBAR.id]);
     }
 
     #[test]
-    fn built_in_agent_panel_keeps_the_existing_shell_position() {
-        let _lifecycle = crate::plugins::lifecycle_test_lock();
-        let mut host = PluginHost::built_in(&[SIDEBAR.id.into()], &[]).unwrap();
-        let specs = host.panel_specs();
-        assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].id, "agent");
-        assert_eq!(host.panel_tab("agent"), Some(3));
-        assert!(host.unload("agent"));
-        assert!(host.panel_specs().is_empty());
-    }
-
-    #[test]
-    fn optional_sidebar_follows_agent_and_can_be_reloaded() {
+    fn optional_sidebar_takes_first_plugin_tab_and_can_be_reloaded() {
         let _lifecycle = crate::plugins::lifecycle_test_lock();
         let mut host = PluginHost::built_in(&[], &[]).unwrap();
-        assert_eq!(host.panel_tab("agent"), Some(3));
-        assert_eq!(host.panel_tab(SIDEBAR.id), Some(4));
+        assert_eq!(host.panel_tab(SIDEBAR.id), Some(3));
         assert!(host.unload(SIDEBAR.id));
         assert_eq!(host.panel_tab(SIDEBAR.id), None);
         host.load_built_in(built_in_plugin(SIDEBAR.id).unwrap())
             .unwrap();
-        assert_eq!(host.panel_tab(SIDEBAR.id), Some(4));
+        assert_eq!(host.panel_tab(SIDEBAR.id), Some(3));
     }
 
     #[test]

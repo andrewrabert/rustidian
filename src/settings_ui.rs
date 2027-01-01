@@ -96,7 +96,7 @@ impl Page {
             Self::Files => "files and links automatically update move folder trash default vault",
             Self::Hotkeys => "hotkeys keyboard shortcuts commands",
             Self::Plugins => {
-                "plugins custom panel sidebar core features drawboard drawing excalidraw agent terminal enable disable add remove install uninstall"
+                "plugins custom panel sidebar core features drawboard drawing excalidraw enable disable add remove install uninstall"
             }
             Self::Home => "home note start dashboard path",
             Self::Daily => "daily notes date format folder template new file location",

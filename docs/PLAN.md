@@ -6,4 +6,4 @@
 4. Measure equivalent user workflows before making comparative speed claims.
 5. Expand Obsidian-style feature coverage in small, independently verified increments.
 
-The [coverage ledger](PARITY.md) records current capabilities and gaps. Plugin compatibility, browser-rendered HTML, PDF and an agent tab require additional implementation; they are not promises of the current release.
+The [coverage ledger](PARITY.md) records current capabilities and gaps. Plugin compatibility, browser-rendered HTML and PDF require additional implementation; they are not promises of the current release.
