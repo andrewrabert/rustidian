@@ -1,5 +1,5 @@
 [workspace]
-members = ["android"]
+members = ["android", "crates/rustidian-protocol"]
 default-members = ["."]
 
 [package]

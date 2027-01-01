@@ -456,6 +456,7 @@ checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
+ "serde",
  "windows-link 0.2.1",
 ]
 
@@ -3536,6 +3537,15 @@ version = "0.1.17"
 dependencies = [
  "android-activity",
  "rustidian",
+]
+
+[[package]]
+name = "rustidian-protocol"
+version = "0.1.17"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
