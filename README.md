@@ -190,7 +190,7 @@ Press **Ctrl+P** and choose **Open local graph** to see the notes linked to **Ho
 
 ## Make it yours
 
-Pick a palette in **Settings → Appearance**, or choose [Custom](docs/brand/themes/README.md#custom-theme) to set fonts, layout and colors. For selectors and animations, turn on **Full CSS in Reading view**. Your choices follow you across notebooks.
+Pick a palette in **Settings → Appearance**, or choose [Custom](docs/brand/themes/README.md#custom-theme) to set fonts, layout and colors. Your choices follow you across notebooks.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/rustidian-palettes-light.png">

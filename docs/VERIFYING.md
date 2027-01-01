@@ -62,7 +62,6 @@ Useful sections include:
 - `table-edit`, `table-resize` and `table-select` — table workflows;
 - `sidebar-plugin` — build the [word-count panel](SIDEBAR_PLUGIN.md) into `reports/word-count-panel` and check its installation, input, saved enable state, restart and removal. The desktop workflow stages the example when this section is selected.
 - `palettes`, `custom-theme` and `font-controls` — visible appearance controls;
-- `css-reader` — native font and layout changes, a grid selected by note frontmatter, animation and reduced motion, task edits, restart and native recovery. Use a runner with Chrome, Chromium or Brave installed.
 - `home-note` — the configurable home note through Settings, the ribbon, Ctrl+Alt+H and the command palette;
 - `file-move` — moving notes while links and tabs stay correct;
 - `workspaces` and `recovery` — persisted state and conflict recovery.

@@ -493,34 +493,6 @@ impl NotesApp {
                 ui.weak("Applies immediately to all vaults.");
             });
         });
-        let mut options = crate::css_reader::Options::read(ctx);
-        let before = options;
-        group(ui, |ui| {
-            toggle(
-                ui,
-                "Full CSS in Reading view",
-                "Uses an isolated Chrome, Chromium or Brave process. Only local fonts and embedded resources load.",
-                "settings-css-reader",
-                &mut options.enabled,
-            );
-            if options.enabled {
-                ui.separator();
-                toggle(
-                    ui,
-                    "Reduce motion",
-                    "Turn off theme animations and transitions in Reading view.",
-                    "settings-css-reduce",
-                    &mut options.reduce_motion,
-                );
-            }
-        });
-        if options != before {
-            if let Err(error) = options.save(ctx) {
-                self.error = Some(format!("Reading preferences weren’t saved: {error}"));
-            } else {
-                self.css_reader.stop();
-            }
-        }
     }
 
     pub(super) fn settings_ui(
