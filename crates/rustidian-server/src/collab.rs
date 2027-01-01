@@ -389,11 +389,15 @@ impl CollabRoomInner {
         if rev == &self.last_materialized_rev {
             return Some(self.last_materialized_text.clone());
         }
-        self.recent_revisions
-            .iter()
-            .rev()
-            .find(|(r, _)| r == rev)
-            .map(|(_, t)| t.clone())
+        if let Some((_, t)) = self.recent_revisions.iter().rev().find(|(r, _)| r == rev) {
+            return Some(t.clone());
+        }
+        if let Ok(live) = self.crdt.materialize_text()
+            && sha256_revision(live.as_bytes()) == *rev
+        {
+            return Some(live);
+        }
+        None
     }
 
     fn editors_count(&self) -> u32 {
@@ -1666,6 +1670,10 @@ impl CollabManager {
                 }
                 guard.last_mutation_at = Some(Instant::now());
                 guard.last_activity_at = Utc::now();
+                if let Ok(live) = guard.crdt.materialize_text() {
+                    let rev = sha256_revision(live.as_bytes());
+                    guard.record_revision(rev, live);
+                }
 
                 let frame = CollabWireFrame::server_doc_update(
                     guard.doc_id.clone(),
@@ -2355,6 +2363,10 @@ impl CollabManager {
                                         }
                                         guard.last_mutation_at = Some(Instant::now());
                                         guard.last_activity_at = Utc::now();
+                                        if let Ok(live) = guard.crdt.materialize_text() {
+                                            let rev = sha256_revision(live.as_bytes());
+                                            guard.record_revision(rev, live);
+                                        }
 
                                         let bcast = CollabWireFrame::server_doc_update(
                                             guard.doc_id.clone(),

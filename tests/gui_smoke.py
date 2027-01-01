@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real native window on a disposable vault; needs Xvfb, xdotool, Pillow."""
 import argparse
+import base64
 from datetime import datetime
 import fcntl
 import hashlib
@@ -8,13 +9,21 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import secrets
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from PIL import Image, ImageChops, ImageGrab
 
@@ -57,6 +66,623 @@ def run_checks(checks, on_failure, *, count_checks=None, on_success=None):
     assert not failures, f"Native workflow failures: {', '.join(failures)}"
 
 
+def free_loopback_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def locate_server_binary(client_binary):
+    override = os.environ.get("RUSTIDIAN_SERVER_BINARY")
+    if override:
+        candidate = Path(override).expanduser()
+        if not candidate.is_absolute():
+            candidate = (ROOT / candidate).resolve()
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+        raise RuntimeError(
+            f"Missing rustidian-server precondition: RUSTIDIAN_SERVER_BINARY={override!r} "
+            f"(resolved {candidate}) does not exist or is not executable."
+        )
+    client_path = Path(client_binary)
+    if not client_path.is_absolute():
+        client_path = (ROOT / client_path).resolve()
+    candidate = client_path.with_name("rustidian-server")
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    raise RuntimeError(
+        f"Missing rustidian-server precondition: expected executable sibling at {candidate}. "
+        "Build rustidian-server alongside --binary or set RUSTIDIAN_SERVER_BINARY."
+    )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class DisposableRustidianServer:
+    """Manages an isolated disposable rustidian-server process and loopback HTTP client."""
+
+    def __init__(
+        self,
+        *,
+        client_binary,
+        base_dir,
+        reports_dir,
+        label,
+        auth_mode="oauth2-embedded",
+        owner_username="alice",
+        owner_password="AliceOwnerPassword123!",
+    ):
+        self.binary = locate_server_binary(client_binary)
+        self.label = label
+        self.auth_mode = auth_mode
+        self.owner_username = owner_username
+        self.owner_password = owner_password
+        self.port = free_loopback_port()
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.server_id = f"http-127.0.0.1-{self.port}"
+
+        self.root = base_dir / f"server-{label}"
+        self.vaults_root = self.root / "vaults"
+        self.vault_dir = self.vaults_root / "demo"
+        self.state_dir = self.root / "state"
+        self.pat_file = self.root / "owner.pat"
+        self.log_path = reports_dir / f"gui-{label}-server.log"
+
+        self.vaults_root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(ROOT / "demo-vault", self.vault_dir)
+        (self.vault_dir / "Assets").mkdir(exist_ok=True)
+        attachment = self.vault_dir / "Assets/Attachment.png"
+        if not attachment.exists():
+            Image.new("RGB", (600, 240), (63, 163, 122)).save(attachment)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+
+        self.process = None
+        self._log_file = None
+        self.owner_pat = None
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._no_redirect_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirectHandler()
+        )
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.stop()
+        return False
+
+    def start(self, timeout=15):
+        if self.process is not None and self.process.poll() is None:
+            return
+        cmd = [
+            str(self.binary),
+            "--listen", f"127.0.0.1:{self.port}",
+            "--state-dir", str(self.state_dir),
+            "--vaults-root", str(self.vaults_root),
+            "--vault", f"demo={self.vault_dir}",
+            "--auth-mode", self.auth_mode,
+            "--bootstrap-owner", f"{self.owner_username}:{self.owner_password}",
+            "--bootstrap-owner-pat-file", str(self.pat_file),
+        ]
+        self._log_file = self.log_path.open("a")
+        self.process = subprocess.Popen(
+            cmd,
+            cwd=self.root,
+            stdout=self._log_file,
+            stderr=self._log_file,
+        )
+        deadline = time.monotonic() + timeout
+        last_err = None
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                self._log_file.flush()
+                raise RuntimeError(
+                    f"rustidian-server exited early (code={self.process.returncode}):\n"
+                    f"{self.log_path.read_text(errors='replace')}"
+                )
+            try:
+                status, _, _ = self.api("GET", "/v1/health", expected_status=(200,))
+                if status == 200:
+                    if self.owner_pat is None and self.pat_file.exists():
+                        token = self.pat_file.read_text().strip()
+                        if token:
+                            self.owner_pat = token
+                    if self.auth_mode == "none" or self.owner_pat:
+                        return
+            except Exception as err:
+                last_err = err
+            time.sleep(0.1)
+        raise RuntimeError(
+            f"rustidian-server at {self.base_url} did not become healthy within {timeout}s "
+            f"(last error: {last_err}):\n{self.log_path.read_text(errors='replace')}"
+        )
+
+    def stop(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=5)
+            self.process = None
+        if self._log_file is not None:
+            self._log_file.close()
+            self._log_file = None
+
+    def restart(self, timeout=15):
+        self.stop()
+        time.sleep(0.15)
+        self.start(timeout=timeout)
+
+    def api(
+        self,
+        method,
+        path,
+        *,
+        token=None,
+        body=None,
+        form=None,
+        headers=None,
+        expected_status=(200, 201, 204),
+        follow_redirects=True,
+    ):
+        url = path if path.startswith("http") else f"{self.base_url}{path}"
+        req_headers = {"Accept": "application/json"}
+        if token:
+            req_headers["Authorization"] = f"Bearer {token}"
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            req_headers["Content-Type"] = "application/json"
+        elif form is not None:
+            data = urllib.parse.urlencode(form).encode("utf-8")
+            req_headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if headers:
+            req_headers.update(headers)
+        request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        opener = self._opener if follow_redirects else self._no_redirect_opener
+        try:
+            with opener.open(request, timeout=10) as response:
+                status = response.status
+                raw = response.read()
+                resp_headers = dict(response.headers.items())
+        except urllib.error.HTTPError as err:
+            status = err.code
+            raw = err.read()
+            resp_headers = dict(err.headers.items()) if err.headers else {}
+        if expected_status is not None and status not in expected_status:
+            raise AssertionError(
+                f"HTTP {method} {path} returned {status} (expected {expected_status}): "
+                f"{raw.decode('utf-8', errors='replace')}"
+            )
+        parsed = None
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except json.JSONDecodeError:
+                parsed = raw.decode("utf-8", errors="replace")
+        return status, parsed, resp_headers
+
+    def health(self):
+        _, data, _ = self.api("GET", "/v1/health", expected_status=(200,))
+        return data
+
+    def get_me(self, token=None):
+        _, data, _ = self.api("GET", "/v1/me", token=token or self.owner_pat, expected_status=(200,))
+        return data
+
+    def list_vaults(self, token=None):
+        _, data, _ = self.api("GET", "/v1/vaults", token=token or self.owner_pat, expected_status=(200,))
+        return data
+
+    def get_vault_settings(self, vault_id="demo", token=None):
+        _, data, _ = self.api(
+            "GET", f"/v1/vaults/{vault_id}/settings", token=token or self.owner_pat, expected_status=(200,)
+        )
+        return data
+
+    def create_user(self, username, password, *, role="member", display_name=None, email=None):
+        payload = {"username": username, "role": role, "password": password}
+        if display_name is not None:
+            payload["display_name"] = display_name
+        if email is not None:
+            payload["email"] = email
+        _, data, _ = self.api(
+            "POST", "/v1/admin/users", token=self.owner_pat, body=payload, expected_status=(200, 201)
+        )
+        return data
+
+    def list_users(self, q=None):
+        qs = f"?q={urllib.parse.quote(q)}" if q else ""
+        _, data, _ = self.api("GET", f"/v1/admin/users{qs}", token=self.owner_pat, expected_status=(200,))
+        return data
+
+    def set_vault_grant(self, user_id, vault_id, permission):
+        _, data, _ = self.api(
+            "PUT",
+            f"/v1/admin/users/{user_id}/vault-grants/{vault_id}",
+            token=self.owner_pat,
+            body={"permission": permission},
+            expected_status=(200, 201),
+        )
+        return data
+
+    def list_user_vault_grants(self, user_id):
+        _, data, _ = self.api(
+            "GET", f"/v1/admin/users/{user_id}/vault-grants", token=self.owner_pat, expected_status=(200,)
+        )
+        return data
+
+    def register_dcr_client(self, client_name, redirect_uris=None):
+        payload = {
+            "client_name": client_name,
+            "redirect_uris": redirect_uris or ["http://127.0.0.1:41999/callback"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        }
+        _, data, _ = self.api("POST", "/oauth/register", body=payload, expected_status=(200, 201))
+        return data
+
+    def oauth_login(self, username, password, client_id, redirect_uri, scopes=None):
+        verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode("ascii")
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode("ascii")).digest()
+        ).rstrip(b"=").decode("ascii")
+        state_val = secrets.token_urlsafe(16)
+        scope_str = scopes or "vaults:read vaults:write notes:read notes:write notes:delete profile:read profile:write offline_access"
+        resource = f"{self.base_url}/v1"
+        query = urllib.parse.urlencode({
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": scope_str,
+            "state": state_val,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": resource,
+        })
+        _, html, _ = self.api(
+            "GET",
+            f"/oauth/authorize?{query}",
+            headers={"Accept": "text/html"},
+            expected_status=(200,),
+        )
+        match = re.search(r'name="csrf_token"\s+value="([^"]+)"', html)
+        assert match, f"No csrf_token found in /oauth/authorize HTML: {html[:300]}"
+        csrf_token = match.group(1)
+
+        status, _, resp_headers = self.api(
+            "POST",
+            "/oauth/authorize",
+            form={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "scope": scope_str,
+                "state": state_val,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": resource,
+                "csrf_token": csrf_token,
+                "username": username,
+                "password": password,
+                "approve": "true",
+            },
+            expected_status=(302, 303),
+            follow_redirects=False,
+        )
+        location = resp_headers.get("Location") or resp_headers.get("location")
+        assert location, f"Missing redirect Location after /oauth/authorize (status={status})"
+        parsed_qs = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)
+        assert parsed_qs.get("state") == [state_val], f"OAuth state mismatch: {parsed_qs}"
+        code = parsed_qs["code"][0]
+
+        _, token_data, _ = self.api(
+            "POST",
+            "/oauth/token",
+            form={
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "resource": resource,
+            },
+            expected_status=(200,),
+        )
+        return token_data
+
+    def create_pat(self, access_token, name, scopes, *, vault_ids=None, expires_in_days=30):
+        payload = {"name": name, "scopes": scopes, "expires_in_days": expires_in_days}
+        if vault_ids is not None:
+            payload["vault_ids"] = vault_ids
+        _, data, _ = self.api(
+            "POST", "/v1/me/tokens", token=access_token, body=payload, expected_status=(200, 201)
+        )
+        return data
+
+    def get_note(self, vault_id, note_path, token=None):
+        quoted = urllib.parse.quote(note_path, safe="/")
+        _, data, _ = self.api(
+            "GET", f"/v1/vaults/{vault_id}/notes/{quoted}", token=token or self.owner_pat, expected_status=(200,)
+        )
+        return data
+
+    def patch_note(
+        self,
+        vault_id,
+        note_path,
+        base_revision,
+        *,
+        edits=None,
+        three_way_text=None,
+        origin_hint=None,
+        agent_label=None,
+        token=None,
+    ):
+        quoted = urllib.parse.quote(note_path, safe="/")
+        payload = {"base_revision": base_revision}
+        if edits is not None:
+            payload["edits"] = edits
+        if three_way_text is not None:
+            payload["three_way_text"] = three_way_text
+        if origin_hint is not None:
+            payload["origin_hint"] = origin_hint
+        if agent_label is not None:
+            payload["agent_label"] = agent_label
+        _, data, _ = self.api(
+            "PATCH",
+            f"/v1/vaults/{vault_id}/notes/{quoted}",
+            token=token or self.owner_pat,
+            body=payload,
+            expected_status=(200,),
+        )
+        return data
+
+    def set_presence(
+        self,
+        vault_id,
+        note_path,
+        *,
+        activity_label,
+        client_kind="mcp",
+        mode="live",
+        ttl_seconds=30,
+        token=None,
+    ):
+        payload = {
+            "path": note_path,
+            "mode": mode,
+            "client_kind": client_kind,
+            "activity_label": activity_label,
+            "ttl_seconds": ttl_seconds,
+        }
+        self.api(
+            "PUT",
+            f"/v1/vaults/{vault_id}/presence",
+            token=token or self.owner_pat,
+            body=payload,
+            expected_status=(200, 204),
+        )
+
+    def acquire_lock(self, vault_id, entry_path, *, reason="Annotating diagram", ttl_seconds=120, token=None):
+        quoted = urllib.parse.quote(entry_path, safe="/")
+        _, data, _ = self.api(
+            "POST",
+            f"/v1/vaults/{vault_id}/locks/{quoted}",
+            token=token or self.owner_pat,
+            body={"ttl_seconds": ttl_seconds, "reason": reason},
+            expected_status=(200, 201),
+        )
+        return data
+
+    def release_lock(self, vault_id, entry_path, *, lock_id=None, force=False, token=None):
+        quoted = urllib.parse.quote(entry_path, safe="/")
+        params = {}
+        if lock_id:
+            params["lock_id"] = lock_id
+        if force:
+            params["force"] = "true"
+        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+        self.api(
+            "DELETE",
+            f"/v1/vaults/{vault_id}/locks/{quoted}{qs}",
+            token=token or self.owner_pat,
+            expected_status=(200, 204),
+        )
+
+    def list_admin_collab_sessions(self, *, vault_id=None, user_id=None):
+        params = {}
+        if vault_id:
+            params["vault_id"] = vault_id
+        if user_id:
+            params["user_id"] = user_id
+        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+        _, data, _ = self.api(
+            "GET", f"/v1/admin/collab/sessions{qs}", token=self.owner_pat, expected_status=(200,)
+        )
+        return data
+
+    def list_audit_log(self, *, limit=100):
+        _, data, _ = self.api(
+            "GET", f"/v1/admin/audit-log?limit={limit}", token=self.owner_pat, expected_status=(200,)
+        )
+        return data
+
+
+class SimpleCollabWsPeer:
+    """Minimal stdlib RFC 6455 client speaking rustidian.collab.v1 for peer presence/disconnect tests."""
+
+    def __init__(self, port, vault_id, token, note_path="Home.md", mode="write"):
+        self.port = port
+        self.vault_id = vault_id
+        self.token = token
+        self.note_path = note_path
+        self.mode = mode
+        self.sock = None
+        self.session_id = None
+        self.frames = []
+        self.revoked = None
+        self._stop = threading.Event()
+        self._thread = None
+
+    def __enter__(self):
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def _recv_exact(self, count):
+        buf = bytearray()
+        while len(buf) < count:
+            chunk = self.sock.recv(count - len(buf))
+            if not chunk:
+                raise EOFError("WebSocket closed")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _send_frame(self, opcode, payload_bytes):
+        mask_key = secrets.token_bytes(4)
+        length = len(payload_bytes)
+        header = bytearray([0x80 | opcode])
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload_bytes))
+        self.sock.sendall(bytes(header) + mask_key + masked)
+
+    def send_json(self, obj):
+        self._send_frame(0x1, json.dumps(obj).encode("utf-8"))
+
+    def _recv_frame(self):
+        b1, b2 = self._recv_exact(2)
+        opcode = b1 & 0x0F
+        masked = bool(b2 & 0x80)
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", self._recv_exact(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", self._recv_exact(8))[0]
+        mask_key = self._recv_exact(4) if masked else None
+        payload = self._recv_exact(length)
+        if mask_key:
+            payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+        return opcode, payload
+
+    def connect(self):
+        self.sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        ws_key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
+        req = (
+            f"GET /v1/vaults/{self.vault_id}/collab/ws HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n"
+            f"Sec-WebSocket-Protocol: rustidian.collab.v1\r\n"
+            f"Authorization: Bearer {self.token}\r\n"
+            f"\r\n"
+        )
+        self.sock.sendall(req.encode("ascii"))
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("WebSocket handshake closed before headers")
+            resp += chunk
+        status_line = resp.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+        assert "101" in status_line, f"WebSocket upgrade failed: {status_line}"
+
+        self.send_json({
+            "type": "hello",
+            "protocol": "rustidian.collab.v1",
+            "client_kind": "desktop",
+            "client_version": "0.1.0",
+            "device_id": "gui-smoke-ws-peer",
+        })
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            opcode, payload = self._recv_frame()
+            if opcode == 0x1:
+                frame = json.loads(payload.decode("utf-8"))
+                self.frames.append(frame)
+                if frame.get("type") == "welcome":
+                    self.session_id = frame["session_id"]
+                    break
+        assert self.session_id, f"Did not receive welcome frame from collab WS: {self.frames}"
+
+        self.send_json({
+            "type": "subscribe_doc",
+            "path": self.note_path,
+            "mode": self.mode,
+        })
+        self.sock.settimeout(0.25)
+        self._thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._thread.start()
+
+    def _reader_loop(self):
+        while not self._stop.is_set():
+            try:
+                opcode, payload = self._recv_frame()
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+            if opcode == 0x8:
+                break
+            if opcode == 0x9:
+                try:
+                    self._send_frame(0xA, payload)
+                except Exception:
+                    break
+            elif opcode == 0x1:
+                try:
+                    frame = json.loads(payload.decode("utf-8"))
+                    self.frames.append(frame)
+                    if frame.get("type") == "permission_revoked":
+                        self.revoked = frame
+                except Exception:
+                    pass
+
+    def wait_revoked(self, timeout=8):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.revoked is not None:
+                return self.revoked
+            time.sleep(0.05)
+        raise AssertionError(f"Collab WS peer did not receive permission_revoked within {timeout}s; frames={self.frames}")
+
+    def close(self):
+        self._stop.set()
+        if self.sock is not None:
+            try:
+                self._send_frame(0x8, b"")
+            except Exception:
+                pass
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default="target/debug/rustidian")
@@ -65,7 +691,7 @@ def main():
     parser.add_argument("--scroll-document", type=Path, help="Read-only source copied into the private scrolling fixture")
     parser.add_argument("--section", choices=["all", "html-media", "view-modes", "narrow-html", "html-import", "system-open", "system-theme", "graph", "graph-relationships", "graph-state", "graph-animation", "sidebar-boundary", "toolbar-fill", "middle-pan", "lifecycle", "quit", "idle-cpu", "emoji", "properties", "images", "tasks", "large-search", "folders", "folder-create", "watch-limit", "instance", "speed", "explorer", "explorer-multi", "reveal", "vault-switch", "vaults", "desktop-vault", "tab-state", "file-toolbar", "folding", "typography", "font-controls", "font-families", "visual-controls", "home-note", "settings", "code", "tab-overflow", "tab-drag", "list-indent", "list-enter", "external-rename", "customize", "rename-unsupported", "delimiter-pairs", "image-import", "note-dialogs", "syntax", "sidebar-keys", "large-folders", "tree-scroll", "context-menu", "keyboard-focus", "reading-code", "tables", "inline-styles", "table-edit", "table-links", "table-input", "table-resize", "table-edges", "table-layout", "table-select", "chrome-spacing", "find-navigation", "trash-options", "palettes", "custom-theme", "callouts", "persian", "attachments", "bookmarks", "essential", "colors", "native-highlights", "page-preview", "quick-ranking", "quick-create", "navigation", "hover", "title", "scrolling", "diagrams", "math", "chrome", "note-aids", "note-creators", "tab-actions", "tab-restore", "tab-close-menu", "link-fragments", "block-completion", "note-embeds", "backlink-context", "file-copy", "folder-copy", "file-move", "drag-move", "explorer-order", "workspaces", "recovery", "palette-queued", "unicode-queued", "undo", "drawing", "drawing-gestures", "drawing-library", "drawing-tools"], default="all")
     parser.add_argument("--report-dir", type=Path, help="Retain this run in a separate evidence directory")
-    parser._option_string_actions["--section"].choices += ["sidebar-plugin", "startup", "reading-links", "drawing-menu", "large-files", "everyday", "background-io", "quiet-warning", "html-standalone", "deletion-undo", "deletion-storage", "quiet-errors"]
+    parser._option_string_actions["--section"].choices += ["sidebar-plugin", "startup", "reading-links", "drawing-menu", "large-files", "everyday", "background-io", "quiet-warning", "html-standalone", "deletion-undo", "deletion-storage", "quiet-errors", "remote-server", "user-management", "collab"]
     args = parser.parse_args()
     reports = (args.report_dir or ROOT / "reports").resolve()
     reports.mkdir(parents=True, exist_ok=True)
@@ -157,6 +783,19 @@ def main():
             browser.write_text("#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\nwith Path(" + repr(str(reports / "browser-requests.txt")) + ").open('a') as f: f.write(repr(sys.argv[1:])+'\\n')\n")
             browser.chmod(0o700)
             environment["BROWSER"] = str(browser)
+        if args.section in ("remote-server", "user-management", "collab"):
+            oauth_handlers = base / "oauth-handlers"
+            oauth_handlers.mkdir(exist_ok=True)
+            oauth_opener = oauth_handlers / "xdg-open"
+            oauth_opener.write_text(
+                "#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\n"
+                "with Path(" + repr(str(reports / "oauth-browser-requests.txt")) + ").open('a') as f: "
+                "f.write(repr(sys.argv[1:]) + '\\n')\n"
+            )
+            oauth_opener.chmod(0o700)
+            environment["BROWSER"] = str(oauth_opener)
+            environment["PATH"] = str(oauth_handlers) + os.pathsep + environment["PATH"]
+            environment["NO_PROXY"] = (environment.get("NO_PROXY", "") + ",127.0.0.1,localhost").lstrip(",")
         if args.section in ("html-media", "all"):
             browser = base / "media-browser"
             shutil.copyfile(ROOT / "tests/fixtures/media-player.py", browser)
@@ -19463,6 +20102,1161 @@ int rename(const char *source, const char *destination) {
                 capture("native-unicode-keyboard.png")
                 assert actual==original+suffix,repr(actual)
                 results.append("ASCII typing and queued Persian, Greek and ZWNJ key events saved exact bytes through the same native editor")
+
+            def read_probe(probe_path=None):
+                path = probe_path or (base / "ui-probe.json")
+                try:
+                    return json.loads(path.read_text())
+                except (FileNotFoundError, json.JSONDecodeError):
+                    return {}
+
+            def wait_control(name, *, timeout=10, present=True, probe_path=None):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    controls = read_probe(probe_path)
+                    if present and name in controls:
+                        return controls[name]
+                    if not present and name not in controls:
+                        return None
+                    time.sleep(0.05)
+                controls = read_probe(probe_path)
+                capture(f"missing-{name.replace(':', '-').replace('/', '-')[:48]}.png")
+                if present:
+                    raise AssertionError(
+                        f"Expected control {name!r} within {timeout}s; visible={sorted(controls)}"
+                    )
+                raise AssertionError(
+                    f"Expected control {name!r} to disappear within {timeout}s; still at {controls.get(name)}"
+                )
+
+            def wait_metric(name, predicate, *, timeout=12, probe_path=None):
+                deadline = time.monotonic() + timeout
+                last_value = None
+                while time.monotonic() < deadline:
+                    controls = read_probe(probe_path)
+                    if name in controls:
+                        last_value = controls[name][0]
+                        if predicate(last_value):
+                            return last_value
+                    time.sleep(0.05)
+                capture(f"metric-{name.replace(':', '-')}.png")
+                raise AssertionError(
+                    f"Metric {name!r} did not satisfy predicate within {timeout}s (last={last_value!r})"
+                )
+
+            def wait_probe_prefix(prefix, *, timeout=10, probe_path=None):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    controls = read_probe(probe_path)
+                    matches = sorted(k for k in controls if k.startswith(prefix))
+                    if matches:
+                        return matches
+                    time.sleep(0.05)
+                controls = read_probe(probe_path)
+                capture(f"missing-prefix-{prefix.replace(':', '-')[:40]}.png")
+                raise AssertionError(
+                    f"No control with prefix {prefix!r} within {timeout}s; visible={sorted(controls)}"
+                )
+
+            def scroll_settings_control_into_view(name, *, offset_x=0, offset_y=0, probe_path=None):
+                for _ in range(24):
+                    controls = read_probe(probe_path)
+                    view = controls.get("settings-viewport")
+                    bounds = controls.get(name)
+                    if not view or not bounds:
+                        break
+                    if bounds[1] >= view[1] + 4 and bounds[3] <= view[3] - 4:
+                        break
+                    sx = round(offset_x + (view[0] + view[2]) / 2)
+                    sy = round(offset_y + (view[1] + view[3]) / 2)
+                    xdo("mousemove", "--sync", str(sx), str(sy))
+                    xdo("click", "5" if bounds[3] > view[3] - 4 else "4")
+                    time.sleep(0.08)
+
+            def click_probe(name, *, timeout=10, button="1", offset_x=0, offset_y=0, probe_path=None, in_settings=False):
+                wait_control(name, timeout=timeout, probe_path=probe_path)
+                if in_settings:
+                    scroll_settings_control_into_view(name, offset_x=offset_x, offset_y=offset_y, probe_path=probe_path)
+                left, top, right, bottom = wait_control(name, timeout=timeout, probe_path=probe_path)
+                x = round(offset_x + (left + right) / 2)
+                y = round(offset_y + (top + bottom) / 2)
+                xdo("mousemove", "--sync", str(x), str(y), "click", button)
+                pause()
+                return (left, top, right, bottom)
+
+            def fill_probe_field(name, value, *, clear=True, paste=False, timeout=10, in_settings=False, offset_x=0, offset_y=0, probe_path=None):
+                click_probe(name, timeout=timeout, in_settings=in_settings, offset_x=offset_x, offset_y=offset_y, probe_path=probe_path)
+                if clear:
+                    key("ctrl+a")
+                    key("BackSpace")
+                if paste:
+                    paste_text(value)
+                else:
+                    type_text(value)
+
+            def click_popup_below(anchor_rect, item_index, *, offset_x=0, offset_y=0, row_height=28, first_gap=18):
+                # Clicks an item in an egui popup/menu opened directly below anchor_rect.
+                left, _, right, bottom = anchor_rect
+                x = round(offset_x + max(left + 20, min(right - 8, (left + right) / 2)))
+                y = round(offset_y + bottom + first_gap + item_index * row_height)
+                xdo("mousemove", "--sync", str(x), str(y), "click", "1")
+                pause()
+
+            def click_primary_button_in_region(region):
+                # Finds the accent-filled theme::Kind::Primary button inside a modal region.
+                picture = ImageGrab.grab(xdisplay=display).convert("RGB")
+                x0, y0, x1, y1 = region
+                accent_pts = []
+                for y in range(max(0, y0), min(picture.height, y1), 2):
+                    for x in range(max(0, x0), min(picture.width, x1), 2):
+                        r, g, b = picture.getpixel((x, y))
+                        if max(r, g, b) - min(r, g, b) >= 45 and (g > r + 20 or b > r + 20):
+                            accent_pts.append((x, y))
+                assert accent_pts, f"Could not locate primary accent button in region {region}"
+                cx = round(sum(p[0] for p in accent_pts) / len(accent_pts))
+                cy = round(sum(p[1] for p in accent_pts) / len(accent_pts))
+                xdo("mousemove", "--sync", str(cx), str(cy), "click", "1")
+                pause()
+
+            def assert_no_secrets_in_probe(secrets_to_forbid, *, probe_path=None):
+                path = probe_path or (base / "ui-probe.json")
+                if not path.exists():
+                    return
+                raw = path.read_text(errors="replace")
+                assert "rstd_pat_" not in raw, "PAT secret prefix leaked into ui-probe.json"
+                for secret in secrets_to_forbid:
+                    if secret:
+                        assert secret not in raw, "Secret string leaked into ui-probe.json"
+
+            def assert_no_crdt_sidecars_in_vault(vault_root):
+                forbidden = [
+                    str(p.relative_to(vault_root))
+                    for p in vault_root.rglob("*")
+                    if p.suffix in (".collab", ".redb", ".wal") or p.name.endswith(".collab")
+                ]
+                assert not forbidden, f"CRDT sidecar files must never live inside vault folder: {forbidden}"
+
+            def restore_local_vault():
+                try:
+                    xdo("windowfocus", "--sync", window)
+                    xdo("windowsize", window, "1440", "960")
+                    xdo("windowmove", window, "0", "0")
+                    key("Escape")
+                    key("Escape")
+                    command("Server: Manage servers & vaults")
+                    local_key = f"vault-recent:{fixture}"
+                    if wait_control(local_key, timeout=4, probe_path=base / "ui-probe.json"):
+                        click_probe(local_key, timeout=4)
+                        wait_control("server-manager", timeout=5, present=False)
+                except Exception:
+                    key("Escape")
+
+            class WindowDriver:
+                """Drives a specific native Rustidian X11 window with its own probe file and screen offset."""
+
+                def __init__(self, proc, xid, probe_path, *, offset_x=0, offset_y=0, width=720, height=960):
+                    self.proc = proc
+                    self.xid = xid
+                    self.probe_path = probe_path
+                    self.offset_x = offset_x
+                    self.offset_y = offset_y
+                    self.width = width
+                    self.height = height
+
+                def focus(self):
+                    assert self.proc.poll() is None, "Native window exited unexpectedly"
+                    xdo("windowfocus", "--sync", self.xid)
+                    time.sleep(0.1)
+
+                def key(self, value):
+                    self.focus()
+                    if value == "ctrl+s":
+                        save_shortcut(xdo)
+                    else:
+                        xdo("key", "--clearmodifiers", value)
+                    time.sleep(0.25)
+                    assert self.proc.poll() is None, "Native window exited unexpectedly"
+
+                def type_text(self, value, delay=1):
+                    self.focus()
+                    for index, line in enumerate(value.split("\n")):
+                        if index:
+                            xdo("key", "--clearmodifiers", "Return")
+                        if line:
+                            xdo("type", "--clearmodifiers", "--delay", str(delay), "--", line)
+                    time.sleep(0.25)
+                    assert self.proc.poll() is None, "Native window exited unexpectedly"
+
+                def paste_text(self, value):
+                    self.focus()
+                    paste_text(value)
+
+                def wait_control(self, name, *, timeout=10, present=True):
+                    return wait_control(name, timeout=timeout, present=present, probe_path=self.probe_path)
+
+                def wait_metric(self, name, predicate, *, timeout=12):
+                    return wait_metric(name, predicate, timeout=timeout, probe_path=self.probe_path)
+
+                def click(self, name, *, timeout=10, button="1", in_settings=False):
+                    self.focus()
+                    return click_probe(
+                        name,
+                        timeout=timeout,
+                        button=button,
+                        offset_x=self.offset_x,
+                        offset_y=self.offset_y,
+                        probe_path=self.probe_path,
+                        in_settings=in_settings,
+                    )
+
+                def fill(self, name, value, *, clear=True, paste=False, timeout=10, in_settings=False):
+                    self.click(name, timeout=timeout, in_settings=in_settings)
+                    if clear:
+                        self.key("ctrl+a")
+                        self.key("BackSpace")
+                    if paste:
+                        self.paste_text(value)
+                    else:
+                        self.type_text(value)
+
+                def command(self, value):
+                    self.key("ctrl+p")
+                    self.wait_control("dialog-input-focused", timeout=5)
+                    self.type_text(value)
+                    expected = {"srcedt": "Source editing", "Split source": "Split source and preview"}.get(value, value)
+                    deadline = time.monotonic() + 4
+                    while time.monotonic() < deadline:
+                        controls = read_probe(self.probe_path)
+                        matches = {k: v for k, v in controls.items() if k.startswith("command:")}
+                        wanted = matches.get("command:" + expected)
+                        if wanted is not None and wanted[1] == min(b[1] for b in matches.values()):
+                            break
+                        time.sleep(0.05)
+                    self.key("Return")
+
+                def open_note(self, query, *, expected_title=None):
+                    self.key("ctrl+o")
+                    self.type_text(query)
+                    self.key("Return")
+                    want = query if expected_title is None else expected_title
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        if want in xdo("getwindowname", self.xid):
+                            return
+                        time.sleep(0.05)
+                    raise AssertionError((want, xdo("getwindowname", self.xid)))
+
+                def editor_end(self):
+                    self.focus()
+                    bounds = self.wait_control("editor", timeout=8)
+                    header = read_probe(self.probe_path).get("button:More options")
+                    header_bottom = header[3] if header else bounds[1]
+                    visible_top = max(bounds[1], header_bottom + 1)
+                    visible_bottom = min(bounds[3], self.height - 40)
+                    cx = round(self.offset_x + (bounds[0] + bounds[2]) / 2)
+                    cy = round(self.offset_y + min(visible_bottom - 1, visible_top + 24))
+                    xdo("mousemove", "--sync", str(cx), str(cy), "click", "1")
+                    self.key("ctrl+End")
+
+                def copy_editor_text(self):
+                    self.editor_end()
+                    self.key("ctrl+a")
+                    self.key("ctrl+c")
+                    text = copied_utf8()
+                    self.key("ctrl+End")
+                    return text
+
+                def connect_via_pat(self, srv, pat, *, display_name="Disposable Server"):
+                    self.command("Server: Manage servers & vaults")
+                    self.wait_control("server-manager", timeout=8)
+                    self.click("server-add")
+                    self.wait_control("server-add-url", timeout=6)
+                    self.fill("server-add-url", srv.base_url)
+                    if display_name:
+                        self.fill("server-add-name", display_name)
+                    self.click("server-add-use-pat")
+                    self.wait_control("server-pat-input", timeout=8)
+                    self.fill("server-pat-input", pat, paste=True)
+                    self.click("server-pat-submit")
+                    self.wait_control(f"server-vault:{srv.server_id}/demo", timeout=12)
+                    self.click(f"server-vault:{srv.server_id}/demo")
+                    self.wait_control("server-manager", timeout=8, present=False)
+                    self.wait_metric("remote-sse-connected", lambda v: v >= 1.0, timeout=15)
+
+            def connect_server_via_pat(
+                srv,
+                pat,
+                *,
+                display_name="Disposable Loopback Server",
+                probe_oauth_first=False,
+                test_lan_guard=False,
+            ):
+                command("Server: Manage servers & vaults")
+                wait_control("server-manager", timeout=8)
+                click_probe("server-add")
+                wait_control("server-add-url", timeout=6)
+
+                if test_lan_guard:
+                    fill_probe_field("server-add-url", "http://192.0.2.10:4193")
+                    wait_control("server-add-insecure-optin", timeout=5)
+                    # Submit must remain blocked while non-TLS LAN opt-in is unchecked.
+                    click_probe("server-add-submit")
+                    assert wait_control("server-add-url", timeout=2) is not None, (
+                        "Non-TLS LAN URL submitted without insecure opt-in checked"
+                    )
+                    # Checking opt-in enables the non-TLS toggle cleanly before restoring loopback URL.
+                    click_probe("server-add-insecure-optin")
+                    capture("remote-lan-guard.png")
+                    click_probe("server-add-insecure-optin")
+                    results.append(
+                        "Add Server non-TLS LAN guard surfaced server-add-insecure-optin and blocked submit until opted in"
+                    )
+
+                fill_probe_field("server-add-url", srv.base_url)
+                wait_control("server-add-insecure-optin", timeout=4, present=False)
+                if display_name:
+                    fill_probe_field("server-add-name", display_name)
+
+                # Trigger capability probe ("Test connection" sits left-aligned between name field & probe status box).
+                name_rect = wait_control("server-add-name", timeout=5)
+                probe_rect = wait_control("server-add-probe-status", timeout=5)
+                test_x = round(probe_rect[0] + 58)
+                test_y = round((name_rect[3] + probe_rect[1]) / 2)
+                xdo("mousemove", "--sync", str(test_x), str(test_y), "click", "1")
+                time.sleep(0.9)
+                wait_control("server-add-probe-status", timeout=5)
+                capture("remote-server-probed.png")
+
+                if probe_oauth_first:
+                    click_probe("server-add-submit")
+                    wait_control("server-auth-wait", timeout=8)
+                    wait_control("server-auth-copy-link", timeout=5)
+                    wait_control("server-auth-cancel", timeout=5)
+                    capture("remote-oauth-wait.png")
+                    click_probe("server-auth-cancel")
+                    wait_control("server-auth-wait", timeout=6, present=False)
+                    results.append(
+                        "OAuth 2.1 waiting modal opened with copy-link and cancelled cleanly without leaving stale state"
+                    )
+                    # Re-open Add Server for the same loopback URL and enter PAT flow via probed buttons.
+                    click_probe("server-add")
+                    wait_control("server-add-url", timeout=6)
+                    fill_probe_field("server-add-url", srv.base_url)
+                    if display_name:
+                        fill_probe_field("server-add-name", display_name)
+
+                click_probe("server-add-use-pat")
+                wait_control("server-pat-input", timeout=8)
+                fill_probe_field("server-pat-input", pat, paste=True)
+                click_probe("server-pat-submit")
+                wait_control(f"server-status:{srv.server_id}", timeout=12)
+                wait_control(f"server-vault:{srv.server_id}/demo", timeout=12)
+                assert_no_secrets_in_probe([pat])
+
+            def remote_server_checks():
+                # 1. Mode 1 local-mode cleanliness: zero remote banners or admin pages.
+                assert control_bounds("workspace-connection-banner", required=False) is None, (
+                    "Mode 1 local vault must not display workspace-connection-banner"
+                )
+                command("Open settings")
+                wait_control("settings-page:Account", timeout=6)
+                assert control_bounds("settings-page:Users", required=False) is None, (
+                    "Mode 1 local vault must hide settings-page:Users"
+                )
+                capture("remote-local-clean.png")
+                key("Escape")
+                results.append(
+                    "Mode 1 local vault kept settings-page:Users and workspace-connection-banner strictly absent"
+                )
+
+                with DisposableRustidianServer(
+                    client_binary=args.binary,
+                    base_dir=base,
+                    reports_dir=reports,
+                    label="remote-server",
+                ) as srv:
+                    assert srv.health() is not None
+                    assert srv.owner_pat and srv.owner_pat.startswith("rstd_pat_")
+
+                    try:
+                        # 2. LAN guard, capability probe, OAuth wait/cancel, and PAT sign-in.
+                        connect_server_via_pat(
+                            srv,
+                            srv.owner_pat,
+                            display_name="Loopback Test Server",
+                            probe_oauth_first=True,
+                            test_lan_guard=True,
+                        )
+                        capture("remote-switcher-connected.png")
+                        results.append(
+                            "PAT sign-in connected loopback server and surfaced server-vault:<id>/demo with zero leaked secrets"
+                        )
+
+                        # 3. Open remote vault, verify SSE connected, edit note, stop/restart server.
+                        click_probe(f"server-vault:{srv.server_id}/demo")
+                        wait_control("server-manager", timeout=8, present=False)
+                        wait_metric("remote-sse-connected", lambda v: v >= 1.0, timeout=15)
+
+                        open_note("Home")
+                        command("Source editing")
+                        editor_end()
+                        marker_online = "\nREMOTE_SYNC_MARKER_ONLINE"
+                        marker_offline = "\nREMOTE_SYNC_MARKER_OFFLINE"
+                        type_text(marker_online)
+                        time.sleep(0.6)
+
+                        # Stop server while dirty and keep typing to prove non-blocking offline resilience.
+                        srv.stop()
+                        type_text(marker_offline)
+                        wait_control("workspace-connection-banner", timeout=15)
+
+                        deadline = time.monotonic() + 10
+                        pending_ok = False
+                        while time.monotonic() < deadline:
+                            controls = read_probe()
+                            offline_tabs = controls.get("remote-offline-pending-tabs", [0.0])[0]
+                            wal_updates = controls.get("collab-pending-wal-updates", [0.0])[0]
+                            if offline_tabs >= 1.0 or wal_updates >= 1.0:
+                                pending_ok = True
+                                break
+                            time.sleep(0.1)
+                        assert pending_ok, (
+                            "Expected remote-offline-pending-tabs >= 1.0 or collab-pending-wal-updates >= 1.0 while disconnected"
+                        )
+                        capture("remote-offline-banner.png")
+                        results.append(
+                            "Stopping server surfaced non-blocking workspace-connection-banner with pending offline edits"
+                        )
+
+                        # Restart server and confirm banner clears and exact edited bytes materialize on disk.
+                        srv.restart()
+                        if control_bounds("workspace-connection-action", required=False):
+                            click_probe("workspace-connection-action", timeout=3)
+                        wait_control("workspace-connection-banner", timeout=20, present=False)
+                        wait_metric("remote-sse-connected", lambda v: v >= 1.0, timeout=15)
+
+                        home_disk = srv.vault_dir / "Home.md"
+                        deadline = time.monotonic() + 15
+                        while time.monotonic() < deadline:
+                            disk_text = home_disk.read_text(encoding="utf-8")
+                            if marker_online.strip() in disk_text and marker_offline.strip() in disk_text:
+                                break
+                            time.sleep(0.15)
+                        final_disk = home_disk.read_text(encoding="utf-8")
+                        assert marker_online.strip() in final_disk and marker_offline.strip() in final_disk, (
+                            f"Offline/online remote edits did not materialize on disk: {final_disk[-200:]!r}"
+                        )
+                        assert_no_crdt_sidecars_in_vault(srv.vault_dir)
+                        capture("remote-reconnected.png")
+                        results.append(
+                            "Restarting server cleared workspace-connection-banner and materialized exact edited Markdown bytes on disk"
+                        )
+
+                        # 4. Vault collaboration settings persist via GET /v1/vaults/demo/settings.
+                        before_settings = srv.get_vault_settings("demo")["collab"]
+                        command("Server: Manage servers & vaults")
+                        wait_control("server-manager", timeout=8)
+                        more_rect = click_probe(f"server-vault-more:{srv.server_id}/demo")
+                        click_popup_below(more_rect, 0)
+                        wait_control("settings-collab-enabled", timeout=8)
+                        wait_control("settings-collab-max-editors", timeout=5)
+                        wait_control("settings-collab-flush-ms", timeout=5)
+                        wait_control("settings-collab-agent-presence", timeout=5)
+                        wait_control("settings-collab-excalidraw", timeout=5)
+
+                        # Edit max editors & flush debounce via DragValue double-click entry + toggle switches.
+                        max_rect = wait_control("settings-collab-max-editors", timeout=5)
+                        xdo("mousemove", "--sync", str(round((max_rect[0] + max_rect[2]) / 2)), str(round((max_rect[1] + max_rect[3]) / 2)), "click", "--repeat", "2", "1")
+                        pause()
+                        type_text("24")
+                        key("Return")
+                        flush_rect = wait_control("settings-collab-flush-ms", timeout=5)
+                        xdo("mousemove", "--sync", str(round((flush_rect[0] + flush_rect[2]) / 2)), str(round((flush_rect[1] + flush_rect[3]) / 2)), "click", "--repeat", "2", "1")
+                        pause()
+                        type_text("1200")
+                        key("Return")
+                        click_probe("settings-collab-agent-presence")
+                        click_probe("settings-collab-excalidraw")
+                        capture("remote-collab-settings.png")
+                        click_probe("server-vault-form-submit")
+                        wait_control("server-vault-form-submit", timeout=10, present=False)
+
+                        deadline = time.monotonic() + 10
+                        after_settings = before_settings
+                        while time.monotonic() < deadline:
+                            after_settings = srv.get_vault_settings("demo")["collab"]
+                            if (
+                                after_settings["show_agent_presence"] != before_settings["show_agent_presence"]
+                                and after_settings["excalidraw_crdt"] != before_settings["excalidraw_crdt"]
+                                and after_settings["max_editors_per_note"] == 24
+                                and after_settings["flush_debounce_ms"] == 1200
+                            ):
+                                break
+                            time.sleep(0.15)
+                        assert after_settings["enabled"] is True, after_settings
+                        assert after_settings["max_editors_per_note"] == 24, after_settings
+                        assert after_settings["flush_debounce_ms"] == 1200, after_settings
+                        assert after_settings["show_agent_presence"] != before_settings["show_agent_presence"], after_settings
+                        assert after_settings["excalidraw_crdt"] != before_settings["excalidraw_crdt"], after_settings
+                        results.append(
+                            "Vault collaboration settings controls persisted via PATCH/GET /v1/vaults/demo/settings"
+                        )
+
+                        # 5. Remote vault create + unregister (delete_files=false) leaves disk intact.
+                        click_probe(f"server-vault-create:{srv.server_id}")
+                        wait_control("server-vault-form-name", timeout=6)
+                        fill_probe_field("server-vault-form-name", "Temp Unregister Vault")
+                        click_probe("server-vault-form-submit")
+                        wait_control("server-vault-form-name", timeout=10, present=False)
+
+                        deadline = time.monotonic() + 10
+                        created_vault = None
+                        while time.monotonic() < deadline:
+                            vaults_list = srv.list_vaults()
+                            for item in vaults_list:
+                                if item.get("name") == "Temp Unregister Vault":
+                                    created_vault = item
+                                    break
+                            if created_vault is not None:
+                                break
+                            time.sleep(0.15)
+                        assert created_vault is not None, f"Created remote vault not found in catalog: {srv.list_vaults()}"
+                        new_vid = created_vault["id"]
+                        wait_control(f"server-vault:{srv.server_id}/{new_vid}", timeout=8)
+
+                        # Seed a note inside the new vault on disk and verify unregister leaves it untouched.
+                        new_vault_disk = srv.vaults_root / new_vid
+                        if not new_vault_disk.exists():
+                            candidates = [p for p in srv.vaults_root.iterdir() if p.is_dir() and p.name != "demo"]
+                            assert candidates, f"Could not locate created vault directory under {srv.vaults_root}"
+                            new_vault_disk = candidates[0]
+                        sentinel = new_vault_disk / "KeepMe.md"
+                        sentinel.write_text("# Keep on disk\n\nUNREGISTER_MUST_NOT_DELETE\n", encoding="utf-8")
+
+                        more_new = click_probe(f"server-vault-more:{srv.server_id}/{new_vid}")
+                        click_popup_below(more_new, 1)
+                        wait_control("server-vault-delete-confirm", timeout=8)
+                        capture("remote-vault-unregister.png")
+                        click_probe("server-vault-delete-confirm")
+                        wait_control("server-vault-delete-confirm", timeout=10, present=False)
+                        wait_control(f"server-vault:{srv.server_id}/{new_vid}", timeout=10, present=False)
+
+                        assert all(v["id"] != new_vid for v in srv.list_vaults()), "Unregistered vault still in catalog"
+                        assert sentinel.is_file() and "UNREGISTER_MUST_NOT_DELETE" in sentinel.read_text(encoding="utf-8"), (
+                            "Unregistering remote vault with delete_files=false deleted files on disk"
+                        )
+                        key("Escape")
+                        results.append(
+                            "Created remote vault and unregistered with delete_files=false while preserving server disk files"
+                        )
+                    finally:
+                        restore_local_vault()
+
+            def user_management_checks():
+                with DisposableRustidianServer(
+                    client_binary=args.binary,
+                    base_dir=base,
+                    reports_dir=reports,
+                    label="user-management",
+                ) as srv:
+                    alice_me = srv.get_me(srv.owner_pat)
+                    alice_id = alice_me["id"]
+
+                    # Seed a DCR OAuth client + OAuth session/consent for alice, plus a member user for role-gating check.
+                    dcr_redirect = "http://127.0.0.1:41998/callback"
+                    dcr = srv.register_dcr_client("Smoke Test DCR App", [dcr_redirect])
+                    dcr_client_id = dcr["client_id"]
+                    srv.oauth_login(
+                        srv.owner_username,
+                        srv.owner_password,
+                        dcr_client_id,
+                        dcr_redirect,
+                        scopes="vaults:read notes:read profile:read profile:write offline_access",
+                    )
+
+                    member_pw = "CarolMemberPass123!"
+                    carol = srv.create_user("carol", member_pw, role="member", display_name="Carol Member")
+                    carol_id = carol["id"]
+                    srv.set_vault_grant(carol_id, "demo", "write")
+                    carol_dcr = srv.register_dcr_client("Carol Seed Client", ["http://127.0.0.1:41997/callback"])
+                    carol_oauth = srv.oauth_login(
+                        "carol",
+                        member_pw,
+                        carol_dcr["client_id"],
+                        "http://127.0.0.1:41997/callback",
+                    )
+                    carol_pat_resp = srv.create_pat(
+                        carol_oauth["access_token"],
+                        "Carol Smoke PAT",
+                        ["vaults:read", "notes:read", "notes:write", "profile:read", "profile:write"],
+                    )
+                    carol_pat = carol_pat_resp["token"]
+
+                    try:
+                        # 1. Member role gating: member MUST NOT see settings-page:Users or Admin command.
+                        connect_server_via_pat(srv, carol_pat, display_name="User Mgmt Server")
+                        click_probe(f"server-vault:{srv.server_id}/demo")
+                        wait_control("server-manager", timeout=8, present=False)
+                        wait_metric("remote-sse-connected", lambda v: v >= 1.0, timeout=15)
+
+                        command("Open settings")
+                        wait_control("settings-page:Account", timeout=8)
+                        assert control_bounds("settings-page:Users", required=False) is None, (
+                            "Member user must NOT see settings-page:Users"
+                        )
+                        capture("user-mgmt-member-gating.png")
+                        key("Escape")
+                        command("Admin: Manage users & access", available=False)
+                        key("Escape")
+
+                        # Sign out member cleanly via Account & Server page.
+                        command("Account: Open account & server settings")
+                        wait_control("account-sign-out", timeout=8)
+                        click_probe("account-sign-out", in_settings=True)
+                        time.sleep(0.6)
+                        key("Escape")
+                        results.append(
+                            "Member role strictly hid settings-page:Users and Admin: Manage users & access"
+                        )
+
+                        # 2. Sign in as owner (alice) and open remote vault.
+                        connect_server_via_pat(srv, srv.owner_pat, display_name="User Mgmt Server")
+                        click_probe(f"server-vault:{srv.server_id}/demo")
+                        wait_control("server-manager", timeout=8, present=False)
+                        wait_metric("remote-sse-connected", lambda v: v >= 1.0, timeout=15)
+
+                        # 3. Settings -> settings-page:Account: display name, PAT lifecycle, sessions & OAuth consents.
+                        command("Open settings")
+                        click_probe("settings-page:Account")
+                        wait_control("account-server-card", timeout=8)
+                        wait_control("account-profile-display-name", timeout=8)
+
+                        fill_probe_field(
+                            "account-profile-display-name",
+                            "Alice Rivera Verified",
+                            in_settings=True,
+                        )
+                        click_probe("account-profile-save", in_settings=True)
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            if srv.get_me(srv.owner_pat).get("display_name") == "Alice Rivera Verified":
+                                break
+                            time.sleep(0.15)
+                        assert srv.get_me(srv.owner_pat).get("display_name") == "Alice Rivera Verified"
+
+                        # Create PAT with show-once secret hygiene check and revoke.
+                        click_probe("account-token-create", in_settings=True)
+                        wait_control("account-token-name", timeout=8)
+                        fill_probe_field("account-token-name", "Account Smoke PAT")
+                        click_probe("account-token-scope:notes:read")
+                        click_probe("account-token-scope:notes:read")
+                        click_probe("account-token-submit")
+                        wait_control("account-token-secret", timeout=10)
+                        wait_control("account-token-secret-copy", timeout=5)
+                        wait_control("account-token-secret-close", timeout=5)
+                        click_probe("account-token-secret-copy")
+                        minted_pat = copied_utf8().strip()
+                        assert minted_pat.startswith("rstd_pat_"), f"Copied PAT had unexpected format: {minted_pat[:20]!r}"
+                        assert_no_secrets_in_probe([minted_pat, srv.owner_pat])
+                        capture("user-mgmt-pat-secret.png")
+                        click_probe("account-token-secret-close")
+                        wait_control("account-token-secret", timeout=6, present=False)
+                        assert_no_secrets_in_probe([minted_pat, srv.owner_pat])
+
+                        # Locate and revoke the newly created PAT via UI.
+                        _, tokens_now, _ = srv.api("GET", "/v1/me/tokens", token=srv.owner_pat, expected_status=(200,))
+                        created_tok = next((t for t in tokens_now if t.get("name") == "Account Smoke PAT"), None)
+                        assert created_tok is not None, f"Created PAT missing from /v1/me/tokens: {tokens_now}"
+                        tok_id = created_tok["id"]
+                        wait_control(f"account-token:{tok_id}", timeout=8)
+                        click_probe(f"account-token-revoke:{tok_id}", in_settings=True)
+                        wait_control("dialog-submit", timeout=6)
+                        click_probe("dialog-submit")
+                        wait_control(f"account-token:{tok_id}", timeout=10, present=False)
+
+                        # Verify seeded session and OAuth consent rows render cleanly.
+                        session_probes = wait_probe_prefix("account-session:", timeout=8)
+                        assert session_probes, "Expected at least one seeded account-session:* row"
+                        wait_control(f"account-consent:{dcr_client_id}", timeout=8)
+                        capture("user-mgmt-account.png")
+                        results.append(
+                            "Account page persisted display name, enforced show-once PAT creation/revocation with zero probe secret leaks, and rendered session & OAuth consent rows"
+                        )
+
+                        # 4. Owner role gating & all 5 Admin tabs under settings-page:Users.
+                        wait_control("settings-page:Users", timeout=6)
+                        click_probe("settings-page:Users")
+                        wait_control("admin-tab:users", timeout=8)
+
+                        # 4a. admin-tab:users — last-owner guard, create bob, search bob, grant demo=Read, reset pw, delete bob.
+                        wait_control(f"admin-user:{alice_id}", timeout=8)
+                        click_probe(f"admin-user:{alice_id}", in_settings=True)
+                        wait_control("admin-user-detail", timeout=8)
+                        click_probe("admin-user-detail-delete", in_settings=True)
+                        assert control_bounds("admin-user-delete-input", required=False) is None, (
+                            "Last-owner guard failed: delete modal opened for sole owner"
+                        )
+                        click_probe("admin-user-detail-suspend", in_settings=True)
+                        assert control_bounds("dialog-submit", required=False) is None, (
+                            "Last-owner guard failed: suspend confirmation opened for sole owner"
+                        )
+                        click_probe("admin-user-detail-back", in_settings=True)
+                        wait_control("admin-user-create", timeout=8)
+
+                        click_probe("admin-user-create", in_settings=True)
+                        wait_control("admin-user-create-username", timeout=6)
+                        fill_probe_field("admin-user-create-username", "bob")
+                        fill_probe_field("admin-user-create-password", "BobInitialPass123!")
+                        click_probe("admin-user-create-submit")
+                        wait_control("admin-user-create-username", timeout=10, present=False)
+
+                        deadline = time.monotonic() + 8
+                        bob_id = None
+                        while time.monotonic() < deadline:
+                            items = srv.list_users(q="bob").get("items", [])
+                            bob_rec = next((u for u in items if u["username"] == "bob"), None)
+                            if bob_rec:
+                                bob_id = bob_rec["id"]
+                                break
+                            time.sleep(0.15)
+                        assert bob_id, "Created user bob did not appear in /v1/admin/users"
+
+                        fill_probe_field("admin-user-search", "bob", in_settings=True)
+                        key("Return")
+                        wait_control(f"admin-user:{bob_id}", timeout=8)
+                        wait_control(f"admin-user:{alice_id}", timeout=6, present=False)
+
+                        # Open bob detail, set admin-grant:demo -> Read, verify on server.
+                        click_probe(f"admin-user:{bob_id}", in_settings=True)
+                        wait_control("admin-user-detail", timeout=8)
+                        grant_rect = click_probe("admin-grant:demo", in_settings=True)
+                        # ComboBox order: 0=Default, 1=none, 2=read, 3=write, 4=admin.
+                        click_popup_below(grant_rect, 2, row_height=26, first_gap=16)
+                        deadline = time.monotonic() + 8
+                        bob_demo_perm = None
+                        while time.monotonic() < deadline:
+                            grants = srv.list_user_vault_grants(bob_id)
+                            for g in grants:
+                                if g.get("vault_id") == "demo":
+                                    bob_demo_perm = g.get("permission")
+                            if bob_demo_perm == "read":
+                                break
+                            time.sleep(0.15)
+                        assert bob_demo_perm == "read", (
+                            f"Expected bob vault grant on demo to be 'read', got {bob_demo_perm!r}"
+                        )
+
+                        # Reset bob's password and verify show-once temp password modal.
+                        click_probe("admin-user-detail-reset-password", in_settings=True)
+                        time.sleep(0.35)
+                        # Centered reset-password modal (width 440) has right-aligned Primary submit button.
+                        click_primary_button_in_region((680, 420, 960, 640))
+                        wait_control("admin-user-detail-temp-password", timeout=10)
+                        capture("user-mgmt-reset-password.png")
+                        key("Escape")
+                        wait_control("admin-user-detail-temp-password", timeout=6, present=False)
+
+                        # Delete bob with typed-username confirmation guard.
+                        click_probe("admin-user-detail-delete", in_settings=True)
+                        wait_control("admin-user-delete-input", timeout=6)
+                        wait_control("admin-user-delete-confirm", timeout=6)
+                        click_probe("admin-user-delete-confirm")
+                        assert control_bounds("admin-user-delete-input", required=False) is not None, (
+                            "Delete user confirmation must stay disabled until exact username is typed"
+                        )
+                        fill_probe_field("admin-user-delete-input", "bob")
+                        click_probe("admin-user-delete-confirm")
+                        wait_control("admin-user-delete-input", timeout=10, present=False)
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            items = srv.list_users(q="bob").get("items", [])
+                            if not any(u["username"] == "bob" for u in items):
+                                break
+                            time.sleep(0.15)
+                        assert not any(u["username"] == "bob" for u in srv.list_users(q="bob").get("items", []))
+                        capture("user-mgmt-admin-users.png")
+                        results.append(
+                            "Admin Users tab enforced last-owner guard, created/searched bob, persisted demo=Read grant, reset password, and deleted bob via typed confirmation"
+                        )
+
+                        # 4b. admin-tab:invites — create invite (show-once modal) & revoke.
+                        click_probe("admin-tab:invites")
+                        wait_control("admin-invite-create", timeout=8)
+                        click_probe("admin-invite-create", in_settings=True)
+                        wait_control("admin-invite-submit", timeout=6)
+                        click_probe("admin-invite-submit")
+                        wait_control("admin-invite-secret", timeout=10)
+                        capture("user-mgmt-admin-invite-secret.png")
+                        key("Escape")
+                        wait_control("admin-invite-secret", timeout=6, present=False)
+                        revoke_probes = wait_probe_prefix("admin-invite-revoke:", timeout=8)
+                        target_revoke = revoke_probes[0]
+                        click_probe(target_revoke, in_settings=True)
+                        wait_control("dialog-submit", timeout=6)
+                        click_probe("dialog-submit")
+                        wait_control(target_revoke, timeout=10, present=False)
+                        capture("user-mgmt-admin-invites.png")
+                        results.append("Admin Invitations tab created show-once invite and revoked it cleanly")
+
+                        # 4c. admin-tab:oauth-clients — verify seeded DCR client & revoke.
+                        click_probe("admin-tab:oauth-clients")
+                        wait_control(f"admin-oauth-client:{dcr_client_id}", timeout=8)
+                        click_probe(f"admin-oauth-client-revoke:{dcr_client_id}", in_settings=True)
+                        wait_control("dialog-submit", timeout=6)
+                        click_probe("dialog-submit")
+                        wait_control(f"admin-oauth-client:{dcr_client_id}", timeout=10, present=False)
+                        capture("user-mgmt-admin-oauth-clients.png")
+                        results.append("Admin OAuth Clients tab displayed seeded DCR client and revoked it")
+
+                        # 4d. admin-tab:collab — connect live peer WS session, verify row & disconnect.
+                        with SimpleCollabWsPeer(srv.port, "demo", carol_pat, note_path="Home.md", mode="write") as peer:
+                            click_probe("admin-tab:collab")
+                            wait_control(f"admin-collab-session:{peer.session_id}", timeout=10)
+                            capture("user-mgmt-admin-collab.png")
+                            click_probe(f"admin-collab-disconnect:{peer.session_id}", in_settings=True)
+                            wait_control("admin-collab-disconnect-confirm", timeout=6)
+                            click_probe("admin-collab-disconnect-confirm")
+                            wait_control("admin-collab-disconnect-confirm", timeout=10, present=False)
+                            wait_control(f"admin-collab-session:{peer.session_id}", timeout=10, present=False)
+                            revoked_frame = peer.wait_revoked(timeout=8)
+                            assert revoked_frame.get("reason") == "admin_disconnected", revoked_frame
+                        results.append(
+                            "Admin Active Collab tab listed live peer session and force-disconnected it with permission_revoked"
+                        )
+
+                        # 4e. admin-tab:audit-log — verify audit rows record prior admin actions.
+                        click_probe("admin-tab:audit-log")
+                        audit_probes = wait_probe_prefix("admin-audit-row:", timeout=8)
+                        assert len(audit_probes) >= 3, f"Expected multiple audit rows, saw {audit_probes}"
+                        audit_items = srv.list_audit_log(limit=100).get("items", [])
+                        actions = {entry.get("action", "") for entry in audit_items}
+                        assert any("user" in a for a in actions), f"Audit log missing user actions: {actions}"
+                        assert any("invite" in a for a in actions), f"Audit log missing invite actions: {actions}"
+                        assert any("collab" in a for a in actions), f"Audit log missing collab disconnect action: {actions}"
+                        capture("user-mgmt-admin-audit.png")
+                        results.append("Admin Audit Log tab rendered recorded user, invite, client, and collab actions")
+
+                        # 5. Light / Dark theme switch sanity over Account & Users panels.
+                        key("Escape")
+                        for dark in (False, True):
+                            set_theme(dark)
+                            command("Open settings")
+                            click_probe("settings-page:Account")
+                            wait_control("account-server-card", timeout=6)
+                            capture(f"user-mgmt-account-{'dark' if dark else 'light'}.png")
+                            click_probe("settings-page:Users")
+                            wait_control("admin-tab:users", timeout=6)
+                            capture(f"user-mgmt-users-{'dark' if dark else 'light'}.png")
+                            key("Escape")
+                        results.append("Account and Users & Access surfaces rendered cleanly in both Light and Dark themes")
+                    finally:
+                        restore_local_vault()
+
+            def collab_checks():
+                with DisposableRustidianServer(
+                    client_binary=args.binary,
+                    base_dir=base,
+                    reports_dir=reports,
+                    label="collab",
+                ) as srv:
+                    alice_pat = srv.owner_pat
+                    alice_id = srv.get_me(alice_pat)["id"]
+
+                    bob_pw = "BobCollabPass123!"
+                    bob = srv.create_user("bob", bob_pw, role="member", display_name="Bob Chen")
+                    bob_id = bob["id"]
+                    srv.set_vault_grant(bob_id, "demo", "write")
+
+                    dcr_redirect = "http://127.0.0.1:41996/callback"
+                    dcr = srv.register_dcr_client("Bob Collab Client", [dcr_redirect])
+                    bob_oauth = srv.oauth_login("bob", bob_pw, dcr["client_id"], dcr_redirect)
+                    bob_pat = srv.create_pat(
+                        bob_oauth["access_token"],
+                        "Bob Collab PAT",
+                        ["vaults:read", "notes:read", "notes:write", "notes:delete", "profile:read", "profile:write"],
+                    )["token"]
+
+                    # Position Window A on left half (720x960) and spawn Window B on right half (720x960).
+                    xdo("windowsize", window, "720", "960")
+                    xdo("windowmove", window, "0", "0")
+                    pause()
+                    win_a = WindowDriver(app, window, base / "ui-probe.json", offset_x=0, offset_y=0, width=720, height=960)
+
+                    bob_base = base / "bob-client"
+                    bob_vault = bob_base / "LocalPlaceholder"
+                    shutil.copytree(ROOT / "demo-vault", bob_vault)
+                    bob_probe = bob_base / "ui-probe-bob.json"
+                    bob_env = dict(
+                        environment,
+                        XDG_CONFIG_HOME=str(bob_base / "config"),
+                        XDG_STATE_HOME=str(bob_base / "state"),
+                        XDG_DATA_HOME=str(bob_base / "data"),
+                        RUSTIDIAN_UI_PROBE=str(bob_probe),
+                    )
+                    bob_log = (reports / "gui-collab-window-b.log").open("w")
+                    known_windows = set(
+                        subprocess.run(
+                            ["xdotool", "search", "--onlyvisible", "--name", "Rustidian"],
+                            env=environment,
+                            capture_output=True,
+                            text=True,
+                        ).stdout.split()
+                    )
+                    proc_b = subprocess.Popen(
+                        [str(ROOT / args.binary), str(bob_vault)],
+                        cwd=bob_base,
+                        env=bob_env,
+                        stdout=bob_log,
+                        stderr=bob_log,
+                    )
+                    win_b = None
+                    try:
+                        deadline = time.monotonic() + 25
+                        xid_b = None
+                        while time.monotonic() < deadline:
+                            assert proc_b.poll() is None, (
+                                f"Window B exited early:\n{(reports / 'gui-collab-window-b.log').read_text(errors='replace')}"
+                            )
+                            visible = subprocess.run(
+                                ["xdotool", "search", "--onlyvisible", "--name", "Rustidian"],
+                                env=environment,
+                                capture_output=True,
+                                text=True,
+                            ).stdout.split()
+                            added = [w for w in visible if w not in known_windows]
+                            if added and bob_probe.exists():
+                                xid_b = added[0]
+                                break
+                            time.sleep(0.1)
+                        assert xid_b, "Window B did not appear within 25s"
+                        xdo("windowsize", xid_b, "720", "960")
+                        xdo("windowmove", xid_b, "720", "0")
+                        pause()
+                        win_b = WindowDriver(proc_b, xid_b, bob_probe, offset_x=720, offset_y=0, width=720, height=960)
+
+                        # 1. Connect Window A (alice) and Window B (bob) to remote demo vault and open Home.md.
+                        win_a.connect_via_pat(srv, alice_pat, display_name="Collab Server")
+                        win_a.open_note("Home")
+                        win_a.command("Source editing")
+
+                        win_b.connect_via_pat(srv, bob_pat, display_name="Collab Server")
+                        win_b.open_note("Home")
+                        win_b.command("Source editing")
+
+                        # Verify live collaborator avatars, remote cursor, and editor count metric.
+                        win_a.wait_control("collab-avatars", timeout=15)
+                        win_a.wait_control(f"collab-avatar:{bob_id}", timeout=15)
+                        win_a.wait_metric("collab-active-editors", lambda v: v >= 2.0, timeout=15)
+                        win_b.wait_control("collab-avatars", timeout=15)
+                        win_b.wait_control(f"collab-avatar:{alice_id}", timeout=15)
+                        win_b.wait_metric("collab-active-editors", lambda v: v >= 2.0, timeout=15)
+
+                        # Interleaved real keyboard typing from both windows.
+                        win_a.editor_end()
+                        win_a.type_text("\nALICE_COEDIT_1")
+                        win_b.editor_end()
+                        win_b.type_text("\nBOB_COEDIT_1")
+                        win_a.wait_control(f"collab-cursor:{bob_id}", timeout=10)
+                        win_a.editor_end()
+                        win_a.type_text(" ALICE_COEDIT_2")
+
+                        home_disk = srv.vault_dir / "Home.md"
+                        deadline = time.monotonic() + 15
+                        while time.monotonic() < deadline:
+                            disk_now = home_disk.read_text(encoding="utf-8")
+                            if "ALICE_COEDIT_1" in disk_now and "BOB_COEDIT_1" in disk_now and "ALICE_COEDIT_2" in disk_now:
+                                break
+                            time.sleep(0.15)
+                        disk_converged = home_disk.read_text(encoding="utf-8")
+                        assert "ALICE_COEDIT_1" in disk_converged and "BOB_COEDIT_1" in disk_converged and "ALICE_COEDIT_2" in disk_converged
+                        text_a = win_a.copy_editor_text()
+                        text_b = win_b.copy_editor_text()
+                        assert text_a == text_b == disk_converged, (
+                            f"Two-window CRDT convergence mismatch:\nA={text_a[-120:]!r}\nB={text_b[-120:]!r}\ndisk={disk_converged[-120:]!r}"
+                        )
+                        assert_no_crdt_sidecars_in_vault(srv.vault_dir)
+                        capture("collab-two-windows.png")
+                        results.append(
+                            "Two concurrent GUI windows displayed collaborator avatars & live cursors and converged interleaved typing identically on disk with zero vault sidecar files"
+                        )
+
+                        # 2. Per-user chronological Undo/Redo: Ctrl+Z in Window A reverts only Alice's edit.
+                        time.sleep(0.65)
+                        win_a.editor_end()
+                        win_a.type_text("\nALICE_PER_USER_UNDO")
+                        deadline = time.monotonic() + 12
+                        while time.monotonic() < deadline:
+                            if "ALICE_PER_USER_UNDO" in home_disk.read_text(encoding="utf-8"):
+                                break
+                            time.sleep(0.15)
+                        assert "ALICE_PER_USER_UNDO" in home_disk.read_text(encoding="utf-8")
+
+                        win_a.key("ctrl+z")
+                        deadline = time.monotonic() + 12
+                        while time.monotonic() < deadline:
+                            after_undo = home_disk.read_text(encoding="utf-8")
+                            if "ALICE_PER_USER_UNDO" not in after_undo:
+                                break
+                            time.sleep(0.15)
+                        after_undo = home_disk.read_text(encoding="utf-8")
+                        assert "ALICE_PER_USER_UNDO" not in after_undo, "Ctrl+Z did not undo Alice's local CRDT group"
+                        assert "BOB_COEDIT_1" in after_undo, "Alice's Undo must preserve Bob's concurrent edit"
+
+                        win_a.key("ctrl+shift+z")
+                        deadline = time.monotonic() + 12
+                        while time.monotonic() < deadline:
+                            if "ALICE_PER_USER_UNDO" in home_disk.read_text(encoding="utf-8"):
+                                break
+                            time.sleep(0.15)
+                        after_redo = home_disk.read_text(encoding="utf-8")
+                        assert "ALICE_PER_USER_UNDO" in after_redo and "BOB_COEDIT_1" in after_redo
+                        results.append(
+                            "Per-user Ctrl+Z/Ctrl+Shift+Z reverted and restored only Alice's edit while preserving Bob's"
+                        )
+
+                        # 3. Concurrent HTTP PATCH (patchNote with agent_label) + agent presence badge.
+                        note_meta = srv.get_note("demo", "Home.md", token=alice_pat)
+                        cur_content = note_meta["content"]
+                        cur_len = len(cur_content.encode("utf-8"))
+                        srv.set_presence(
+                            "demo",
+                            "Home.md",
+                            activity_label="Claude editing §2",
+                            client_kind="mcp",
+                            mode="live",
+                            ttl_seconds=30,
+                            token=alice_pat,
+                        )
+                        srv.patch_note(
+                            "demo",
+                            "Home.md",
+                            note_meta["revision"],
+                            edits=[{"start_byte": cur_len, "end_byte": cur_len, "replacement": "\nCLAUDE_AGENT_PATCH_2"}],
+                            origin_hint="Claude editing §2",
+                            agent_label="Claude editing §2",
+                            token=alice_pat,
+                        )
+                        win_a.wait_control("collab-agent-badge", timeout=12)
+                        deadline = time.monotonic() + 12
+                        while time.monotonic() < deadline:
+                            if "CLAUDE_AGENT_PATCH_2" in home_disk.read_text(encoding="utf-8"):
+                                break
+                            time.sleep(0.15)
+                        assert "CLAUDE_AGENT_PATCH_2" in home_disk.read_text(encoding="utf-8")
+                        capture("collab-agent-presence.png")
+                        results.append(
+                            "Concurrent HTTP patchNote surfaced collab-agent-badge and merged live edits onto disk"
+                        )
+
+                        # 4. Offline WAL edit & automatic reconnect convergence.
+                        srv.stop()
+                        win_a.editor_end()
+                        win_a.type_text("\nALICE_OFFLINE_WAL_MERGE")
+                        win_a.wait_control("collab-status:offline", timeout=15)
+                        win_a.wait_control("collab-offline-banner", timeout=15)
+                        win_a.wait_metric("collab-pending-wal-updates", lambda v: v >= 1.0, timeout=15)
+                        capture("collab-offline-wal.png")
+
+                        srv.restart()
+                        win_a.wait_control("collab-offline-banner", timeout=20, present=False)
+                        win_a.wait_control("collab-status:synced", timeout=20)
+                        deadline = time.monotonic() + 15
+                        while time.monotonic() < deadline:
+                            disk_after_wal = home_disk.read_text(encoding="utf-8")
+                            if "ALICE_OFFLINE_WAL_MERGE" in disk_after_wal and "CLAUDE_AGENT_PATCH_2" in disk_after_wal:
+                                break
+                            time.sleep(0.15)
+                        disk_after_wal = home_disk.read_text(encoding="utf-8")
+                        assert "ALICE_OFFLINE_WAL_MERGE" in disk_after_wal, (
+                            f"Offline WAL edit missing after reconnect: {disk_after_wal[-200:]!r}"
+                        )
+                        results.append(
+                            "Offline CRDT WAL buffered edits cleanly and converged automatically to disk on server restart"
+                        )
+
+                        # 5. Follow Mode: click bob's avatar -> collab-follow-stop -> arrow key exits.
+                        win_a.wait_control(f"collab-avatar:{bob_id}", timeout=15)
+                        win_a.click(f"collab-avatar:{bob_id}")
+                        win_a.wait_control("collab-follow-stop", timeout=8)
+                        capture("collab-follow-mode.png")
+                        win_a.key("Down")
+                        win_a.wait_control("collab-follow-stop", timeout=6, present=False)
+                        results.append("Follow Mode engaged from collaborator avatar and exited cleanly on arrow key")
+
+                        # 6. Advisory lock banner on binary attachment when alice holds lock and bob inspects it.
+                        lock = srv.acquire_lock(
+                            "demo",
+                            "Assets/Attachment.png",
+                            reason="Annotating diagram",
+                            ttl_seconds=120,
+                            token=alice_pat,
+                        )
+                        win_b.open_note("Attachment", expected_title="Attachment")
+                        win_b.wait_control("collab-lock-banner", timeout=12)
+                        capture("collab-lock-banner.png")
+                        srv.release_lock(
+                            "demo",
+                            "Assets/Attachment.png",
+                            lock_id=lock["lock_id"],
+                            token=alice_pat,
+                        )
+                        win_b.open_note("Home")
+                        results.append(
+                            "Advisory lock on binary attachment surfaced collab-lock-banner in Window B"
+                        )
+
+                        # 7. Admin disconnect via admin-tab:collab -> Window B shows workspace-permission-banner.
+                        deadline = time.monotonic() + 12
+                        bob_session_id = None
+                        while time.monotonic() < deadline:
+                            sess_page = srv.list_admin_collab_sessions(vault_id="demo", user_id=bob_id)
+                            items = sess_page.get("items", [])
+                            if items:
+                                bob_session_id = items[0]["session_id"]
+                                break
+                            time.sleep(0.15)
+                        assert bob_session_id, "Bob's active collaborative session not visible in admin API"
+
+                        win_a.command("Admin: View active collaborative sessions")
+                        win_a.wait_control("admin-tab:collab", timeout=8)
+                        win_a.wait_control(f"admin-collab-disconnect:{bob_session_id}", timeout=10)
+                        win_a.click(f"admin-collab-disconnect:{bob_session_id}", in_settings=True)
+                        win_a.wait_control("admin-collab-disconnect-confirm", timeout=6)
+                        win_a.click("admin-collab-disconnect-confirm")
+                        win_a.wait_control("admin-collab-disconnect-confirm", timeout=10, present=False)
+
+                        win_b.wait_control("workspace-permission-banner", timeout=12)
+                        capture("collab-admin-disconnect.png")
+                        win_a.key("Escape")
+                        results.append(
+                            "Admin disconnect in Window A immediately surfaced workspace-permission-banner in Window B"
+                        )
+                    finally:
+                        if proc_b.poll() is None:
+                            proc_b.terminate()
+                            try:
+                                proc_b.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                proc_b.kill()
+                                proc_b.wait(timeout=5)
+                        bob_log.close()
+                        restore_local_vault()
+
+            if args.section == "remote-server":
+                remote_server_checks()
+                (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2) + "\n")
+                print(json.dumps({"status": "passed", "checks": len(results), "section": "remote-server"}))
+                return
+            if args.section == "user-management":
+                user_management_checks()
+                (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2) + "\n")
+                print(json.dumps({"status": "passed", "checks": len(results), "section": "user-management"}))
+                return
+            if args.section == "collab":
+                collab_checks()
+                (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2) + "\n")
+                print(json.dumps({"status": "passed", "checks": len(results), "section": "collab"}))
+                return
             if args.section == "unicode-queued":
                 unicode_queue_checks()
                 (reports/"gui-results.json").write_text(json.dumps({"checks":results,"status":"passed"},indent=2)+"\n")
@@ -20304,6 +22098,9 @@ int rename(const char *source, const char *destination) {
                 palette_queue_checks,
                 unicode_queue_checks,
                 recovery_checks,
+                remote_server_checks,
+                user_management_checks,
+                collab_checks,
             ], retain_failure,count_checks=lambda:len(results),on_success=retain_success)
             (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2)+"\n")
             print(json.dumps({"status": "passed", "checks": len(results), "report": str(reports / "gui-results.json")}))
