@@ -115,8 +115,8 @@ fn render(key: &Key) -> Result<(String, egui::Vec2), String> {
     if svg.contains("<text") || svg.contains("<image") {
         return Err("This formula contains a glyph without a vector outline.".into());
     }
-    let tree =
-        usvg::Tree::from_str(&svg, &usvg::Options::default()).map_err(|error| error.to_string())?;
+    let tree = usvg::Tree::from_str(&svg, &Default::default(), &Default::default())
+        .map_err(|error| error.to_string())?;
     let size = tree.size();
     let natural = check_size(size.width(), size.height())?;
     Ok((svg, natural))

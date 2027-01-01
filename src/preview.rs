@@ -2918,7 +2918,7 @@ fn show_table(
                             position + egui::vec2(last.left() + INLINE_PADDING, 23.625),
                         );
                         ui.painter()
-                            .rect_filled(rect, 3, ui.visuals().code_bg_color);
+                            .rect_filled(rect, 3, ui.visuals().code.bg_color);
                     }
                     let text_rect = egui::Rect::from_min_size(position, galley.size());
                     ui.put(text_rect, egui::Label::new(galley.clone()).selectable(true));

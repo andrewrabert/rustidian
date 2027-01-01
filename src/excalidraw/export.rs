@@ -654,16 +654,25 @@ pub fn png(
 ) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
     let svg = svg(elements, files, background);
-    let mut options = resvg::usvg::Options::default();
-    // Drawings embed their images. Never resolve a drawing's href against the filesystem.
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    for face in super::fonts::FACES {
-        options.fontdb_mut().load_font_data(face.bytes.to_vec());
-    }
-    options
-        .fontdb_mut()
-        .load_font_data(include_bytes!("../../assets/fonts/NotoSansArabic-Regular.ttf").to_vec());
-    let tree = resvg::usvg::Tree::from_str(&svg, &options)
+    let fonts = resvg::usvg::FontdbResolver::new(|| {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
+        for face in super::fonts::FACES {
+            fonts.load_font_data(face.bytes.to_vec());
+        }
+        fonts.load_font_data(
+            include_bytes!("../../assets/fonts/NotoSansArabic-Regular.ttf").to_vec(),
+        );
+        fonts
+    });
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            // Drawings embed their images. Never resolve a drawing's href against the filesystem.
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
+        font: &fonts,
+    };
+    let tree = resvg::usvg::Tree::from_str(&svg, &Default::default(), &resolvers)
         .map_err(|error| format!("Cannot parse exported SVG: {error}"))?;
     let size = tree.size();
     let scale = scale

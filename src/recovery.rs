@@ -324,7 +324,7 @@ impl History {
             let write = db.begin_write()?;
             prune_transaction(&write, config.cutoff(now_ms))?;
             write.commit()?;
-            db.compact()?;
+            db.compact(redb::CompactionMode::Balanced)?;
             Ok(())
         })
     }
@@ -340,7 +340,7 @@ impl History {
             write.open_table(CONTENT)?.retain(|_, _| false)?;
             // Keep the counter, so stale version selections cannot name new data.
             write.commit()?;
-            db.compact()?;
+            db.compact(redb::CompactionMode::Balanced)?;
             Ok(())
         })
     }

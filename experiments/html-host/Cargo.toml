@@ -10,7 +10,7 @@ license = "MIT"
 [workspace]
 
 [dependencies]
-cef = { version = "=156.2.0", default-features = false, features = ["sandbox", "resources"] }
+cef = { version = "158", default-features = false, features = ["sandbox", "resources"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 url = "2"

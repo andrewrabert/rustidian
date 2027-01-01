@@ -8,29 +8,34 @@ use eframe::egui::{
 use resvg::usvg;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
-/// SVG options with Rustidian's own fonts, the sans-serif fallback for any family.
-pub fn svg_options() -> usvg::Options<'static> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fonts = FONTS.get_or_init(|| {
-        let mut fonts = usvg::fontdb::Database::new();
-        for bytes in [
-            crate::font_assets::inter_regular(),
-            crate::font_assets::inter_bold(),
-            crate::font_assets::arabic_regular(),
-        ] {
-            fonts.load_font_source(usvg::fontdb::Source::Binary(bytes));
-        }
-        fonts.set_sans_serif_family("Inter");
-        Arc::new(fonts)
-    });
+/// SVG options that fall back to Rustidian's own fonts; parse with [`svg_fonts`].
+pub fn svg_options() -> usvg::Options {
     usvg::Options {
         font_family: "Inter".into(),
-        fontdb: Arc::clone(fonts),
         ..Default::default()
     }
+}
+
+/// Rustidian's own fonts, the sans-serif fallback for any family.
+pub fn svg_fonts() -> &'static usvg::FontdbResolver {
+    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
+        usvg::FontdbResolver::new(|| {
+            let mut fonts = usvg::fontdb::Database::new();
+            for bytes in [
+                crate::font_assets::inter_regular(),
+                crate::font_assets::inter_bold(),
+                crate::font_assets::arabic_regular(),
+            ] {
+                fonts.load_font_source(usvg::fontdb::Source::Binary(bytes));
+            }
+            fonts.set_sans_serif_family("Inter");
+            fonts
+        })
+    });
+    &FONTS
 }
 
 type Entry = Result<Arc<egui::ColorImage>, String>;
@@ -64,7 +69,7 @@ impl Cache {
             .map(|((uri, _), entry)| {
                 uri.len()
                     + match &entry.state {
-                        State::Done(Ok(image)) => image.pixels.len() * 4,
+                        State::Done(Ok(image)) => image.pixels().len() * 4,
                         State::Done(Err(error)) => error.len(),
                         _ => 0,
                     }
@@ -90,7 +95,7 @@ impl Cache {
             return;
         }
         let bytes = match &result {
-            Ok(image) => image.pixels.len() * 4,
+            Ok(image) => image.pixels().len() * 4,
             Err(error) => error.len(),
         };
         self.trim(bytes);
@@ -203,13 +208,15 @@ fn render(bytes: &[u8], hint: SizeHint) -> Result<egui::ColorImage, String> {
     if expanded_glyphs > 32_768 {
         return Err("SVG exceeds the text shaping budget.".into());
     }
-    let mut options = svg_options();
     let resource_error = Arc::new(Mutex::new(false));
     let failed = resource_error.clone();
     let decoded_pixels = std::sync::atomic::AtomicU64::new(0);
     let default = usvg::ImageHrefResolver::default_data_resolver();
     let decode = Arc::new(
-        move |mime: &str, data: Arc<Vec<u8>>, options: &usvg::Options<'_>| {
+        move |mime: &str,
+              data: Arc<Vec<u8>>,
+              options: &usvg::Options,
+              resolvers: &usvg::Resolvers<'_>| {
             let dimensions = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
                 .with_guessed_format()
                 .ok()
@@ -229,31 +236,40 @@ fn render(bytes: &[u8], hint: SizeHint) -> Result<egui::ColorImage, String> {
                 *failed.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 None
             } else {
-                default(mime, data, options)
+                default(mime, data, options, resolvers)
             }
         },
     );
     let embedded = decode.clone();
-    options.image_href_resolver.resolve_data =
-        Box::new(move |mime, data, options| embedded(mime, data, options));
+    let resolve_data: usvg::ImageHrefDataResolverFn<'_> =
+        Box::new(move |mime, data, options, resolvers| embedded(mime, data, options, resolvers));
     let failed = resource_error.clone();
-    options.image_href_resolver.resolve_string = Box::new(move |href, options| {
-        use std::io::Read as _;
-        let path = options.get_abs_path(std::path::Path::new(href));
-        let file = std::fs::File::open(path).ok()?;
-        let mut data = Vec::new();
-        if file
-            .take((SOURCE_BYTES + 1) as u64)
-            .read_to_end(&mut data)
-            .is_err()
-            || data.len() > SOURCE_BYTES
-        {
-            *failed.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            return None;
-        }
-        decode("text/plain", Arc::new(data), options)
-    });
-    let tree = usvg::Tree::from_xmltree(&xml, &options).map_err(|error| error.to_string())?;
+    let resolve_string: usvg::ImageHrefStringResolverFn<'_> =
+        Box::new(move |href, options, resolvers| {
+            use std::io::Read as _;
+            let path = options.get_abs_path(std::path::Path::new(href));
+            let file = std::fs::File::open(path).ok()?;
+            let mut data = Vec::new();
+            if file
+                .take((SOURCE_BYTES + 1) as u64)
+                .read_to_end(&mut data)
+                .is_err()
+                || data.len() > SOURCE_BYTES
+            {
+                *failed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                return None;
+            }
+            decode("text/plain", Arc::new(data), options, resolvers)
+        });
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data,
+            resolve_string,
+        },
+        font: svg_fonts(),
+    };
+    let tree = usvg::Tree::from_xmltree(&xml, &svg_options(), &resolvers)
+        .map_err(|error| error.to_string())?;
     if *resource_error.lock().unwrap_or_else(|e| e.into_inner()) {
         return Err("SVG image resource exceeds the embedded image budget.".into());
     }
@@ -303,7 +319,7 @@ fn render(bytes: &[u8], hint: SizeHint) -> Result<egui::ColorImage, String> {
                     + group
                         .filters()
                         .iter()
-                        .map(|filter| filter.primitives().len() as f64)
+                        .map(|filter| filter.nodes().len() as f64)
                         .sum::<f64>());
         }
         let mut valid = *work <= 16_000_000.0 && *pixels <= 256_000_000.0;
@@ -451,7 +467,7 @@ impl ImageLoader for WebSvgLoader {
                 if embedded_icon(uri) {
                     let result = render(&bytes, hint).map(Arc::new);
                     let stored_bytes = match &result {
-                        Ok(image) => image.pixels.len() * 4,
+                        Ok(image) => image.pixels().len() * 4,
                         Err(error) => error.len(),
                     };
                     let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -563,7 +579,11 @@ mod tests {
     fn a_diagram_with_titles_and_legends_draws_its_text() {
         let diagram = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><rect width="200" height="60" fill="#fff"/><text x="100" y="35" fill="#000" font-family="Inter" font-size="20" text-anchor="middle">Run 1</text></svg>"##;
         let image = render(diagram, SizeHint::default()).unwrap();
-        let dark = image.pixels.iter().filter(|pixel| pixel.r() < 100).count();
+        let dark = image
+            .pixels()
+            .iter()
+            .filter(|pixel| pixel.r() < 100)
+            .count();
         assert!(dark > 20, "the title is drawn ({dark} dark pixels)");
     }
 
@@ -571,9 +591,9 @@ mod tests {
     fn a_shields_badge_renders_with_its_text() {
         let badge = br##"<svg xmlns="http://www.w3.org/2000/svg" width="62" height="20"><rect width="62" height="20" fill="#e05d44"/><text x="31" y="14" fill="#fff" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11" text-anchor="middle">skills</text></svg>"##;
         let image = render(badge, SizeHint::default()).unwrap();
-        assert_eq!(image.size, [62, 20]);
+        assert_eq!(image.resolution(), [62, 20]);
         let white = image
-            .pixels
+            .pixels()
             .iter()
             .filter(|pixel| pixel.r() > 200 && pixel.g() > 200 && pixel.b() > 200)
             .count();

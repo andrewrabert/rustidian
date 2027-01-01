@@ -46,7 +46,7 @@ fn pixels(ctx: &egui::Context, glyph: &egui::epaint::text::Glyph) -> Vec<Color32
     let uv = glyph.uv_rect;
     (uv.min[1]..uv.max[1])
         .flat_map(|y| (uv.min[0]..uv.max[0]).map(move |x| usize::from(y) * width + usize::from(x)))
-        .map(|index| atlas.pixels[index])
+        .map(|index| atlas.pixels()[index])
         .collect()
 }
 

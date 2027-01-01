@@ -66,7 +66,7 @@ fn an_invalidated_render_cannot_resurrect_or_overwrite_the_new_image() {
         let new = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
         complete(&loader.cache, new);
         let new_image = ready(&loader, &ctx, uri, SizeHint::default());
-        assert_eq!(new_image.pixels[0], egui::Color32::BLUE);
+        assert_eq!(new_image.pixels()[0], egui::Color32::BLUE);
         release.wait();
         old_render.join().unwrap();
         let still_new = ready(&loader, &ctx, uri, SizeHint::default());

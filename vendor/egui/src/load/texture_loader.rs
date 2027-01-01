@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::sync::Arc;
 use emath::Vec2;
 use epaint::ColorImage;
 
@@ -39,7 +39,7 @@ pub struct DefaultTextureLoader {
 /// Keep the original layout dimensions, but never submit an image larger than
 /// the backend accepts. Bound the extra allocation for oversized scans to 64 MiB.
 fn fit_texture(image: Arc<ColorImage>, limit: usize) -> Arc<ColorImage> {
-    let [width, height] = image.size;
+    let [width, height] = image.resolution();
     let longest = width.max(height);
     if longest <= limit || width == 0 || height == 0 {
         return image;
@@ -51,14 +51,10 @@ fn fit_texture(image: Arc<ColorImage>, limit: usize) -> Arc<ColorImage> {
     for y in 0..h {
         let row = ((2 * y + 1) * height / (2 * h)) * width;
         for x in 0..w {
-            pixels.push(image.pixels[row + (2 * x + 1) * width / (2 * w)]);
+            pixels.push(image.pixels()[row + (2 * x + 1) * width / (2 * w)]);
         }
     }
-    Arc::new(ColorImage {
-        size: [w, h],
-        source_size: image.source_size,
-        pixels,
-    })
+    Arc::new(ColorImage::new([w, h], pixels).with_source_size(image.source_size()))
 }
 
 impl TextureLoader for DefaultTextureLoader {
@@ -103,7 +99,7 @@ impl TextureLoader for DefaultTextureLoader {
             match ctx.try_load_image(uri, size_hint)? {
                 ImagePoll::Pending { size } => Ok(TexturePoll::Pending { size }),
                 ImagePoll::Ready { image } => {
-                    let source_size = image.source_size;
+                    let source_size = image.source_size();
                     let image = fit_texture(image, ctx.input(|i| i.max_texture_side));
                     let handle = ctx.load_texture(uri, image, texture_options);
                     let texture = SizedTexture::new(handle.id(), source_size);

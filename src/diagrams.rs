@@ -49,7 +49,11 @@ fn render(source: &str, dark: bool) -> Result<String, String> {
 }
 
 fn svg_paths(svg: &str) -> Result<(String, egui::Vec2), String> {
-    usvg::Tree::from_str(svg, &crate::svg_loader::svg_options())
+    let resolvers = usvg::Resolvers {
+        font: crate::svg_loader::svg_fonts(),
+        ..Default::default()
+    };
+    usvg::Tree::from_str(svg, &crate::svg_loader::svg_options(), &resolvers)
         .map(|tree| {
             let size = tree.size();
             (

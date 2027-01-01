@@ -470,7 +470,7 @@ pub fn inline_code_text(ui: &egui::Ui) -> Color32 {
 
 pub fn inline_code_background(ui: &egui::Ui) -> Color32 {
     role_color(ui, |roles| roles.interface.inline_code_background)
-        .unwrap_or(ui.visuals().code_bg_color)
+        .unwrap_or(ui.visuals().code.bg_color)
 }
 
 /// Blockquote body text: the theme's `--blockquote-text`/`--blockquote-color`
@@ -701,7 +701,7 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
     } else {
         Color32::from_rgb(37, 37, 36)
     });
-    visuals.code_bg_color = if dark {
+    visuals.code.bg_color = if dark {
         Color32::from_rgb(27, 32, 35)
     } else {
         Color32::from_rgb(240, 239, 234)
@@ -743,7 +743,7 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
         visuals.panel_fill = colors.sidebar;
         visuals.extreme_bg_color = visuals.panel_fill;
         visuals.window_fill = colors.background;
-        visuals.code_bg_color = visuals.panel_fill;
+        visuals.code.bg_color = visuals.panel_fill;
         visuals.hyperlink_color = accent;
         visuals.selection.bg_fill = accent.gamma_multiply(0.20);
         visuals.selection.stroke = Stroke::new(1.0, accent);
@@ -812,7 +812,7 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
             visuals.text_cursor.stroke.color = color;
         }
         if let Some(color) = interface.code_background {
-            visuals.code_bg_color = opaque(visuals.panel_fill, color);
+            visuals.code.bg_color = opaque(visuals.panel_fill, color);
         }
     }
     visuals.widgets.inactive.bg_fill = visuals.panel_fill;

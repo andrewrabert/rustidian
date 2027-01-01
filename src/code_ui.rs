@@ -87,7 +87,7 @@ pub fn reading_with_find(
     };
     let mut label_rect = None;
     let frame = egui::Frame::NONE
-        .fill(ui.visuals().code_bg_color)
+        .fill(ui.visuals().code.bg_color)
         .corner_radius(7)
         .inner_margin(egui::Margin {
             left: (HORIZONTAL_INSET + gutter) as i8,

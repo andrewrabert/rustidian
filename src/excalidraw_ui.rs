@@ -2523,7 +2523,7 @@ fn insert_pasted_image(
 
     let before = snapshot(elements, drawing);
     let rgba: Vec<u8> = image
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|pixel| pixel.to_srgba_unmultiplied())
         .collect();
@@ -2535,8 +2535,12 @@ fn insert_pasted_image(
     )
     .write_image(
         &rgba,
-        image.size[0].try_into().map_err(|_| "Image is too wide.")?,
-        image.size[1].try_into().map_err(|_| "Image is too tall.")?,
+        image.resolution()[0]
+            .try_into()
+            .map_err(|_| "Image is too wide.")?,
+        image.resolution()[1]
+            .try_into()
+            .map_err(|_| "Image is too tall.")?,
         image::ExtendedColorType::Rgba8,
     )
     .map_err(|error| format!("Cannot encode pasted image: {error}"))?;
@@ -2563,8 +2567,8 @@ fn insert_pasted_image(
             }),
         );
     let mut e = new_element("image", center, Color32::WHITE, state.width);
-    let width = image.size[0] as f32;
-    let height = image.size[1] as f32;
+    let width = image.resolution()[0] as f32;
+    let height = image.resolution()[1] as f32;
     let scale = (320.0 / width.max(1.0))
         .min(240.0 / height.max(1.0))
         .min(1.0);

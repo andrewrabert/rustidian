@@ -91,12 +91,12 @@ mod tests {
             };
             let rendered = rasterize(&request).unwrap();
             assert!(rendered.bitmap.is_color);
-            assert_eq!(rendered.bitmap.image.size, [22, 21]);
+            assert_eq!(rendered.bitmap.image.resolution(), [22, 21]);
             assert!(
                 rendered
                     .bitmap
                     .image
-                    .pixels
+                    .pixels()
                     .iter()
                     .any(|pixel| pixel.a() == 0)
             );
@@ -104,7 +104,7 @@ mod tests {
                 rendered
                     .bitmap
                     .image
-                    .pixels
+                    .pixels()
                     .iter()
                     .any(|pixel| pixel.a() > 200
                         && (pixel.r().abs_diff(pixel.b()) > 30

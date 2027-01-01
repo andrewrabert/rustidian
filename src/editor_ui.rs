@@ -557,7 +557,7 @@ impl ThemeKey {
             line_height: crate::theme::document_line_height(ui),
             text: visuals.text_color(),
             weak: visuals.weak_text_color(),
-            code_background: visuals.code_bg_color,
+            code_background: visuals.code.bg_color,
             accent: visuals.hyperlink_color,
             roles: crate::theme::custom_roles(ui.ctx(), visuals.dark_mode),
         }
@@ -672,7 +672,7 @@ fn embedded_images(
                 .try_load_image(&uri, egui::load::SizeHint::Width(width_limit.ceil() as u32))
             {
                 Ok(egui::load::ImagePoll::Ready { image }) => {
-                    egui::vec2(image.size[0] as f32, image.size[1] as f32)
+                    egui::vec2(image.resolution()[0] as f32, image.resolution()[1] as f32)
                 }
                 Ok(egui::load::ImagePoll::Pending { size: Some(size) }) => size,
                 Err(_) => {
@@ -1588,7 +1588,7 @@ impl Editor {
                     if let egui::Event::PasteImage(image) = event {
                         let saved = (|| {
                             let rgba: Vec<u8> = image
-                                .pixels
+                                .pixels()
                                 .iter()
                                 .flat_map(|pixel| pixel.to_srgba_unmultiplied())
                                 .collect();
@@ -1600,8 +1600,12 @@ impl Editor {
                             )
                             .write_image(
                                 &rgba,
-                                image.size[0].try_into().map_err(|_| "Image is too wide.")?,
-                                image.size[1].try_into().map_err(|_| "Image is too tall.")?,
+                                image.resolution()[0]
+                                    .try_into()
+                                    .map_err(|_| "Image is too wide.")?,
+                                image.resolution()[1]
+                                    .try_into()
+                                    .map_err(|_| "Image is too tall.")?,
                                 image::ExtendedColorType::Rgba8,
                             )
                             .map_err(|error| format!("Cannot encode pasted image: {error}"))?;
@@ -2615,7 +2619,7 @@ impl Editor {
         cp.at(2095);
         let selection = ui.visuals().selection.bg_fill;
         cp.at(2096);
-        let cursor_style = ui.visuals().text_cursor.clone();
+        let cursor_style = ui.visuals().text_cursor;
         cp.at(2097);
         let quote_background = ui.painter().add(egui::Shape::Noop);
         let code_background = ui.painter().add(egui::Shape::Noop);
@@ -4102,7 +4106,7 @@ fn paint_code_blocks<'a>(
         shapes.push(egui::Shape::rect_filled(
             rect,
             6,
-            ui.visuals().code_bg_color,
+            ui.visuals().code.bg_color,
         ));
         crate::ui_probe::record(ui.ctx(), format!("code-block:{ordinal}"), rect);
         let active = !live

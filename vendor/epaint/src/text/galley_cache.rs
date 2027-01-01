@@ -184,6 +184,7 @@ impl GalleyCache {
             for section in &job.sections[current_section..job.sections.len()] {
                 let LayoutSection {
                     leading_space,
+                    wrap_indent,
                     byte_range: section_range,
                     format,
                 } = section;
@@ -214,6 +215,7 @@ impl GalleyCache {
                         } else {
                             0.0
                         },
+                        wrap_indent: *wrap_indent,
                         byte_range: new_range,
                         format: format.clone(),
                     });
@@ -441,7 +443,12 @@ fn same_settings(a: &LayoutJob, b: &LayoutJob) -> bool {
 fn relative_section<'s>(
     section: &'s LayoutSection,
     paragraph: &Paragraph,
-) -> (f32, core::ops::Range<usize>, &'s crate::text::TextFormat) {
+) -> (
+    f32,
+    f32,
+    core::ops::Range<usize>,
+    &'s crate::text::TextFormat,
+) {
     let section_range = &section.byte_range;
     let (start, end) = (paragraph.start, paragraph.end);
     (
@@ -450,6 +457,7 @@ fn relative_section<'s>(
         } else {
             0.0
         },
+        section.wrap_indent,
         section_range.start.saturating_sub(start).0
             ..(section_range.end.min(ByteIndex(end))).saturating_sub(start).0,
         &section.format,
@@ -482,9 +490,11 @@ fn paragraph_job(
         sections: job.sections[paragraph.sections.clone()]
             .iter()
             .map(|section| {
-                let (leading_space, range, format) = relative_section(section, paragraph);
+                let (leading_space, wrap_indent, range, format) =
+                    relative_section(section, paragraph);
                 LayoutSection {
                     leading_space,
+                    wrap_indent,
                     byte_range: ByteIndex(range.start)..ByteIndex(range.end),
                     format: format.clone(),
                 }
@@ -516,8 +526,6 @@ fn should_cache_each_paragraph_individually(job: &LayoutJob) -> bool {
 #[cfg(feature = "default_fonts")]
 #[cfg(test)]
 mod tests {
-    use core::f32;
-
     use super::*;
     use crate::text::{FontDefinitions, FontFamily, FontId, TextOptions, TextWrapping};
     use crate::{Stroke, text::TextFormat};

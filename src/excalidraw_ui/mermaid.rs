@@ -162,10 +162,15 @@ fn embedded(source: &str, graph: &Graph) -> Result<Preview, String> {
     options.theme.font_family = "Inter".into();
     let layout = mermaid_rs_renderer::compute_layout(graph, &options.theme, &options.layout);
     let svg = mermaid_rs_renderer::render_svg(&layout, &options.theme, &options.layout);
-    let mut opts = crate::svg_loader::svg_options();
-    opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    opts.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
-    let tree = usvg::Tree::from_str(&svg, &opts).map_err(|err| err.to_string())?;
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: crate::svg_loader::svg_fonts(),
+    };
+    let tree = usvg::Tree::from_str(&svg, &crate::svg_loader::svg_options(), &resolvers)
+        .map_err(|err| err.to_string())?;
     let size = tree.size();
     let scale = (720. / size.width()).min(540. / size.height()).min(1.);
     // Mermaid can emit one isolated transparency layer per slice. Generate

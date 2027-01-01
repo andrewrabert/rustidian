@@ -55,7 +55,8 @@ impl Icons {
             let path = root.join(format!("{name}.svg"));
             if std::fs::metadata(&path).is_ok_and(|m| m.len() <= 128 * 1024)
                 && let Ok(bytes) = std::fs::read(path)
-                && resvg::usvg::Tree::from_data(&bytes, &Default::default()).is_ok()
+                && resvg::usvg::Tree::from_data(&bytes, &Default::default(), &Default::default())
+                    .is_ok()
             {
                 icons.insert(name, Arc::from(bytes));
             }

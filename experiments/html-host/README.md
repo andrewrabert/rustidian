@@ -12,7 +12,9 @@ This is an isolated CLI experiment. Rustidian has no embedded browser tab or
 Obsidian API compatibility yet. Wayland, resize/scroll/keyboard/IME, accessibility,
 idle cost and production process recovery remain unverified.
 
-Use a normalized CEF156.0.14 SDK with `archive.json`, libraries, resources/locales
+The dependency is now CEF158.1.1+158.0.7; those runs have not been repeated on it.
+
+Use a normalized CEF158.0.7 SDK with `archive.json`, libraries, resources/locales
 and required licenses. Set `CEF_PATH` to that directory and `CARGO_TARGET_DIR` to
 a separate New Volume cache. The SDK is1.59GB including debug symbols; the
 verified minimal download is331,729,249bytes. These are SDK sizes, not an app

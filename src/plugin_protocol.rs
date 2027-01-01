@@ -110,17 +110,17 @@ mod textures {
                         .iter()
                         .map(|change| {
                             let egui::ImageData::Color(image) = &change.image;
-                            let bytes = reserve(image.size, &mut used)?;
-                            if image.pixels.len() != bytes / 4 {
+                            let bytes = reserve(image.resolution(), &mut used)?;
+                            if image.pixels().len() != bytes / 4 {
                                 return Err("Plugin texture has inconsistent dimensions".into());
                             }
                             let rgba: Vec<u8> =
-                                image.pixels.iter().flat_map(|p| p.to_array()).collect();
+                                image.pixels().iter().flat_map(|p| p.to_array()).collect();
                             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
                             encoder.write_all(&rgba).map_err(|e| e.to_string())?;
                             Ok(Packed {
-                                size: image.size,
-                                source_size: image.source_size,
+                                size: image.resolution(),
+                                source_size: image.source_size(),
                                 pixels: STANDARD
                                     .encode(encoder.finish().map_err(|e| e.to_string())?),
                                 options: change.options,

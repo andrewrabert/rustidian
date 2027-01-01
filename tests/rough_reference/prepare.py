@@ -15,7 +15,7 @@ metadata = json.loads(subprocess.check_output([
     "cargo", "+1.95.0", "metadata", "--format-version", "1", "--manifest-path", str(manifest)
 ]))
 package = next(p for p in metadata["packages"] if p["name"] == "roughr-merman")
-assert package["version"] == "0.12.4"
+assert package["version"] == "0.13.1"
 source = Path(package["manifest_path"]).parent
 copy = Path(tempfile.mkdtemp(prefix="rustidian-renderer-reference-")) / "roughr"
 shutil.copytree(source, copy)
@@ -32,21 +32,26 @@ edit(scan, "    gap = f32::max(gap, 0.1);", """    gap = f32::max(gap, 0.1);
     let step = if options.roughness.unwrap_or(0.0) >= 1.0 && options.random() > 0.7 {
         gap
     } else { 1.0 };""")
-edit(scan, "straight_hachure_lines(polygon_list, _c(gap))", "straight_hachure_lines(polygon_list, _c(gap), _c(step))")
-edit(scan, "polygon_list: &mut [Vec<Point2D<F>>], gap: F)", "polygon_list: &mut [Vec<Point2D<F>>], gap: F, step: F)")
+edit(scan, "(&mut polygons, _c(gap), control)", "(&mut polygons, _c(gap), _c(step), control)")
+edit(scan, "    gap: F,\n    control:", "    gap: F,\n    step: F,\n    control:")
+edit(scan, "(polygon_list, gap, &mut UnlimitedWork)", "(polygon_list, gap, gap, &mut UnlimitedWork)")
 edit(scan, "    let mut y = edges.first().unwrap().ymin;", "    let mut y = edges.first().unwrap().ymin;\n    let mut iteration = F::zero();")
+# Rough.js starts an edge at its own endpoint, even when the scanline is already past it.
+edit(scan, """            let mut edge = edges[next_edge].clone();""", """            let edge = edges[next_edge].clone();""")
+edit(scan, """            if edge.ymin < y {
+                edge.x = edge.x + (y - edge.ymin) * edge.islope;
+                finite(&[edge.x])?;
+            }
+""", "")
 edit(scan, "        if active_edges.len() > 1 {", "        if active_edges.len() > 1 && (step != F::one() || iteration % gap == F::zero()) {")
-edit(scan, "active_edges[..].chunks(2)", "active_edges[..].chunks_exact(2)")
+edit(scan, """            if !active_edges.len().is_multiple_of(2) {
+                return Err(WorkError::InvalidGeometry);
+            }
+""", "")
 edit(scan, "euclid::Point2D::new(ce.edge.x, y)", "euclid::Point2D::new((ce.edge.x + _c(0.5)).floor(), y)")
 edit(scan, "euclid::Point2D::new(ne.edge.x, y)", "euclid::Point2D::new((ne.edge.x + _c(0.5)).floor(), y)")
-edit(scan, "        y = y + gap;", "        y = y + step;\n        iteration = iteration + F::one();")
+edit(scan, "        y = advance(y, gap)?;", "        y = advance(y, step)?;\n        iteration = iteration + F::one();")
 edit(scan, "(gap * ae.edge.islope)", "(step * ae.edge.islope)")
-edit("src/filler/zig_zag_filler.rs", "as_mut_slice(), &o2)", "as_mut_slice(), &mut o2)")
-# Current generator copies the options for the second hatch direction.
-edit("src/filler/hatch_filler.rs", """        o.set_hachure_angle(o.hachure_angle.map(|a| a + 90.0));
-        let set2 = self.hachure_filler.fill_polygons(polygon_list, o);""", """        let mut next = o.clone();
-        next.set_hachure_angle(o.hachure_angle.map(|a| a + 90.0));
-        let set2 = self.hachure_filler.fill_polygons(polygon_list, &mut next);""")
 # Solid curve fills follow the actual cubic curve, not a flattened polygon.
 path = copy / "src/generator.rs"
 text = path.read_text()
@@ -71,23 +76,18 @@ text = text[:start] + """        if options.fill.is_some() && points.len() >= 3 
         }
 """ + text[end:]
 # Path generation consumes the outline random stream before generating fills.
-start = text.index("    pub fn path<F>")
-end = text.index("    pub fn path_from_segments<F>", start)
-part = text[start:end]
-part = part.replace("            if options.fill.is_some() {", "            let outline = svg_path(d.clone(), &mut options);\n            if options.fill.is_some() {", 1)
-part = part.replace("                    paths.push(solid_fill_polygon(&sets, &mut options));", """                    if sets.len() == 1 {
-                        let mut fill_options = options.clone();
-                        fill_options.disable_multi_stroke = Some(true);
-                        fill_options.roughness = options.roughness.map(|value| if value == 0.0 { 0.0 } else { value + 0.8 });
-                        let mut fill = svg_path(d.clone(), &mut fill_options);
-                        fill.op_set_type = OpSetType::FillPath;
-                        fill.ops = fill.ops.into_iter().enumerate()
-                            .filter(|(index, op)| *index == 0 || op.op != OpType::Move)
-                            .map(|(_, op)| op).collect();
-                        paths.push(fill);
-                    } else { paths.push(solid_fill_polygon(&sets, &mut options)); }""")
-part = part.replace("paths.push(svg_path(d, &mut options));", "paths.push(outline);")
-text = text[:start] + part + text[end:]
+before = """        } else if options.fill.is_some() {
+            if options.fill_style == Some(FillStyle::Solid) {
+                paths.push(solid_fill_polygon(&sets, &mut options));
+            } else {
+                paths.push(pattern_fill_polygons(&mut sets, &mut options));
+            }
+            None
+"""
+assert text.count(before) == 1, "path outline order"
+text = text.replace(before, before.replace(
+    "            if options.fill_style", "            let outline = svg_normalized_segments(segments, &mut options);\n            if options.fill_style"
+).replace("            None\n", "            Some(outline)\n"))
 path.write_text(text)
 with manifest.open("a") as output:
     output.write('\n[patch.crates-io]\nroughr-merman = { path = ' + json.dumps(str(copy)) + ' }\n')

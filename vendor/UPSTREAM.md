@@ -1,8 +1,8 @@
 # Text backend provenance
 
-Rustidian pins cached `egui` and `epaint` 0.37.0 with local Cargo patches.
+Rustidian pins cached `egui` and `epaint` 0.38.1 with local Cargo patches.
 Their published `.cargo_vcs_info.json` identifies egui commit
-`7c0b40402271e8d40cda69f87cf3c2617c2e4382`.
+`4c9460b644b27168d16fdadf646f4390aab2250f`.
 The other egui ecosystem crates retain their registry versions.
 
 The initial bidi changes come from the draft upstream
@@ -14,7 +14,7 @@ The original downloaded patch and separate source patches are in `patches/`.
 They address [incorrect RTL glyph/cursor counts](https://github.com/emilk/egui/issues/8576).
 This is a local port of an unfinished upstream change.
 
-Port adaptations: retain the 0.37 font imports and raster constructor;
+Port adaptations: retain the 0.38 font imports and raster constructor;
 add the `bidi_level` initializer there; relocate the added composed-glyph test
 after the current test helper. `epaint` adds cached `unicode-bidi` 0.3.18 with
 hardcoded Unicode data and no default features. No Cargo registry files changed.

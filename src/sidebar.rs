@@ -122,7 +122,7 @@ fn paint(
                 clip: shape.clip_rect,
                 mesh,
             }),
-            egui::epaint::Primitive::Callback(_) => None,
+            egui::epaint::Primitive::Callback(_) | egui::epaint::Primitive::Clear(_) => None,
         })
         .collect();
     reply.textures = rendered
