@@ -48,15 +48,23 @@ fn serve() -> Result<(), String> {
         theme::apply_button_outlines(&context, frame.button_outlines.unwrap_or(true));
         let state = states.entry(frame.key.clone()).or_default();
         state.show_markdown = !frame.show_drawing;
+        state.apply_host_frame(&frame.capabilities, frame.host_responses);
+        let effective_root = frame
+            .capabilities
+            .local_picker_dir
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| frame.vault.clone());
         let mut document = Document::new(frame.key.1.clone());
         document.text.clone_from(&frame.text);
         let mut rendered = context.run_ui(frame.input, |ui| {
             if frame.disabled {
                 ui.disable();
             }
-            excalidraw_ui::show(ui, &mut document, &frame.vault, state);
+            excalidraw_ui::show(ui, &mut document, &effective_root, state);
             notices::show(ui.ctx(), ui.max_rect());
         });
+        let host_requests = state.take_host_requests();
         let meshes = context
             .tessellate(rendered.shapes, rendered.pixels_per_point)
             .into_iter()
@@ -73,6 +81,7 @@ fn serve() -> Result<(), String> {
             &Painted {
                 protocol: VERSION,
                 notice: None,
+                host_requests,
                 sequence: frame.sequence,
                 text: (document.text != frame.text).then_some(document.text),
                 fallthrough: state.show_markdown,

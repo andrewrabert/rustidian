@@ -172,6 +172,43 @@ impl Snapshot {
     }
 }
 
+pub struct ExcalidrawHostBridge {
+    pub remote_mode: bool,
+    pub capabilities: rustidian_protocol::plugin::PluginVaultCapabilities,
+    pub next_request_id: u64,
+    pub outbound_requests: Vec<rustidian_protocol::plugin::PluginHostRequest>,
+    pub remote_pointers: Vec<rustidian_protocol::plugin::RemoteDrawingPointer>,
+}
+
+impl Default for ExcalidrawHostBridge {
+    fn default() -> Self {
+        Self {
+            remote_mode: false,
+            capabilities: rustidian_protocol::plugin::PluginVaultCapabilities {
+                can_write: true,
+                excalidraw_crdt: false,
+                advisory_locks: false,
+                local_picker_dir: None,
+            },
+            next_request_id: 1,
+            outbound_requests: Vec::new(),
+            remote_pointers: Vec::new(),
+        }
+    }
+}
+
+impl ExcalidrawHostBridge {
+    pub(super) fn alloc_request_id(&mut self) -> u64 {
+        let id = self.next_request_id;
+        self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
+        id
+    }
+
+    pub(super) fn push(&mut self, req: rustidian_protocol::plugin::PluginHostRequest) {
+        self.outbound_requests.push(req);
+    }
+}
+
 pub struct ExcalidrawViewState {
     tool: Tool,
     tool_locked: bool,
@@ -246,6 +283,62 @@ pub struct ExcalidrawViewState {
     last_text: Option<String>,
     pub show_markdown: bool,
     view_initialized: bool,
+    pub(super) host_bridge: ExcalidrawHostBridge,
+}
+
+impl ExcalidrawViewState {
+    pub fn apply_host_frame(
+        &mut self,
+        capabilities: &rustidian_protocol::plugin::PluginVaultCapabilities,
+        responses: Vec<rustidian_protocol::plugin::PluginHostResponse>,
+    ) {
+        self.host_bridge.capabilities = capabilities.clone();
+        self.host_bridge.remote_mode = capabilities.local_picker_dir.is_none();
+        if !capabilities.can_write {
+            self.view_mode = true;
+        }
+        for response in responses {
+            match response {
+                rustidian_protocol::plugin::PluginHostResponse::Exported { result, .. } => {
+                    match result {
+                        Ok(vault_path) => {
+                            let label = vault_path
+                                .file_name()
+                                .unwrap_or(vault_path.as_str())
+                                .to_owned();
+                            self.files.set_remote_exported(label);
+                        }
+                        Err(err) => self.files.set_remote_error(err),
+                    }
+                }
+                rustidian_protocol::plugin::PluginHostResponse::DrawingLibraryLoaded {
+                    result,
+                    ..
+                } => {
+                    self.library.apply_remote_loaded(result);
+                }
+                rustidian_protocol::plugin::PluginHostResponse::DrawingLibrarySaved {
+                    result,
+                    ..
+                } => {
+                    self.library.apply_remote_saved(result);
+                }
+                rustidian_protocol::plugin::PluginHostResponse::RemoteDrawingPointers {
+                    pointers,
+                } => {
+                    self.host_bridge.remote_pointers = pointers;
+                }
+                rustidian_protocol::plugin::PluginHostResponse::AssetBytes { .. }
+                | rustidian_protocol::plugin::PluginHostResponse::LocalFilePicked { .. }
+                | rustidian_protocol::plugin::PluginHostResponse::AdvisoryLockAcquired { .. }
+                | rustidian_protocol::plugin::PluginHostResponse::AdvisoryLockReleased { .. } => {}
+            }
+        }
+    }
+
+    pub fn take_host_requests(&mut self) -> Vec<rustidian_protocol::plugin::PluginHostRequest> {
+        std::mem::take(&mut self.host_bridge.outbound_requests)
+    }
 }
 
 impl Default for ExcalidrawViewState {
@@ -324,6 +417,7 @@ impl Default for ExcalidrawViewState {
             last_text: None,
             show_markdown: false,
             view_initialized: false,
+            host_bridge: ExcalidrawHostBridge::default(),
         }
     }
 }

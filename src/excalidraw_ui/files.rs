@@ -30,6 +30,15 @@ impl State {
         self.exported = None;
         self.open = true;
     }
+    pub fn set_remote_exported(&mut self, name: String) {
+        self.error = None;
+        self.exported = Some((name, Instant::now()));
+        self.open = false;
+    }
+
+    pub fn set_remote_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
 }
 
 fn read_scene(path: &Path) -> Result<(Vec<Value>, Value), String> {
@@ -219,8 +228,8 @@ pub(super) fn show(
         });
     if let Some(ext) = format {
         match export(ui.ctx(), elements, drawing, state, document, root, ext) {
-            Ok(None) => open = false,
-            Ok(Some(path)) => {
+            Ok(ExportOutcome::Copied | ExportOutcome::QueuedRemote) => open = false,
+            Ok(ExportOutcome::Written(path)) => {
                 state.files.exported = Some((
                     path.file_name()
                         .unwrap_or_default()
@@ -237,15 +246,21 @@ pub(super) fn show(
     state.files.open = open && !modal.should_close();
 }
 
+enum ExportOutcome {
+    Copied,
+    QueuedRemote,
+    Written(PathBuf),
+}
+
 fn export(
     ctx: &egui::Context,
     elements: &[Value],
     drawing: &Drawing,
-    state: &ExcalidrawViewState,
+    state: &mut ExcalidrawViewState,
     document: &Document,
     root: &Path,
     ext: &str,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<ExportOutcome, String> {
     let settings = &state.files;
     let subset = settings.selection && !state.selected.is_empty();
     let ids = duplication_ids(
@@ -312,7 +327,7 @@ fn export(
             let image = xexport::png(render, files, &background, settings.scale as f32)?;
             if ext == "clipboard" {
                 clipboard_export::copy_png(ctx, &image)?;
-                return Ok(None);
+                return Ok(ExportOutcome::Copied);
             }
             if settings.embed {
                 embedded::png(image, &scene)?
@@ -339,6 +354,31 @@ fn export(
     {
         return Err("Use a file name without folder separators.".into());
     }
+    if state.host_bridge.remote_mode || root.as_os_str().is_empty() {
+        let suggested_folder = document
+            .path
+            .parent()
+            .and_then(|p| p.to_str())
+            .map(|s| s.replace('\\', "/"))
+            .and_then(|s| rustidian_protocol::VaultPath::new_folder(s).ok())
+            .unwrap_or_else(rustidian_protocol::VaultPath::root);
+        let stem = if name.is_empty() {
+            export_stem(&document.path)
+        } else {
+            name.to_owned()
+        };
+        let request_id = state.host_bridge.alloc_request_id();
+        state.host_bridge.push(
+            rustidian_protocol::plugin::PluginHostRequest::ExportToVault {
+                request_id,
+                suggested_folder,
+                stem,
+                extension: ext.to_owned(),
+                bytes: data,
+            },
+        );
+        return Ok(ExportOutcome::QueuedRemote);
+    }
     let path = unique_export_path(root, document, ext, name);
     let parent = path.parent().ok_or("Missing destination folder.")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -346,7 +386,7 @@ fn export(
     tmp.write_all(&data).map_err(|e| e.to_string())?;
     tmp.persist_noclobber(&path)
         .map_err(|e| e.error.to_string())?;
-    Ok(Some(path))
+    Ok(ExportOutcome::Written(path))
 }
 
 // Excalidraw applies invert(93%) and a 180 degree hue rotation. Apply

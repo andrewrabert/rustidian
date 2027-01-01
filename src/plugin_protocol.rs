@@ -7,9 +7,18 @@ use std::{
     path::PathBuf,
 };
 
-pub const VERSION: u32 = 3;
+pub use rustidian_protocol::{
+    VaultId,
+    plugin::{PluginHostRequest, PluginHostResponse, PluginVaultCapabilities},
+};
+
+pub const VERSION: u32 = rustidian_protocol::plugin::PLUGIN_PROTOCOL_VERSION;
 pub const MAX_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PACKET: usize = 32 * 1024 * 1024;
+
+fn default_vault_id() -> VaultId {
+    VaultId::new("local")
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Frame {
@@ -17,6 +26,14 @@ pub struct Frame {
     pub sequence: u64,
     pub key: (u64, PathBuf),
     pub text: String,
+    #[serde(default = "default_vault_id")]
+    pub vault_id: VaultId,
+    #[serde(default)]
+    pub capabilities: PluginVaultCapabilities,
+    #[serde(default)]
+    pub host_responses: Vec<PluginHostResponse>,
+    /// Local filesystem root hint for Mode 1 Local Embedded vaults (empty for remote vaults).
+    #[serde(default)]
     pub vault: PathBuf,
     pub input: egui::RawInput,
     pub style: egui::Style,
@@ -65,6 +82,9 @@ pub struct Painted {
     /// Forward one-shot feedback to the host's status bar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Async host-mediated asset, export, library, picker, and lock RPC requests (Protocol v4).
+    #[serde(default)]
+    pub host_requests: Vec<PluginHostRequest>,
     pub controls: BTreeMap<String, [f32; 4]>,
 }
 

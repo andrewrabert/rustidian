@@ -38,6 +38,16 @@ pub const OPEN_YEARLY_NOTE: &str = "Periodic notes: Open this year's yearly note
 pub const OPEN_LOCAL_GRAPH: &str = "Graph view: Open local graph";
 pub const INCREASE_FONT_SIZE: &str = "Increase font size";
 pub const DECREASE_FONT_SIZE: &str = "Decrease font size";
+pub const SERVER_MANAGE: &str = "Server: Manage servers & vaults";
+pub const SERVER_SIGN_IN: &str = "Server: Sign in";
+pub const SERVER_SIGN_OUT: &str = "Server: Sign out";
+pub const ACCOUNT_SETTINGS: &str = "Account: Open account & server settings";
+pub const ADMIN_USERS: &str = "Admin: Manage users & access";
+pub const COLLAB_FOLLOW: &str = "Collab: Follow collaborator…";
+pub const COLLAB_STOP_FOLLOW: &str = "Collab: Stop following";
+pub const COLLAB_FLUSH: &str = "Collab: Flush note to disk";
+pub const COLLAB_RELEASE_LOCK: &str = "Collab: Release advisory lock";
+pub const ADMIN_COLLAB_SESSIONS: &str = "Admin: View active collaborative sessions";
 
 pub struct Command {
     pub name: &'static str,
@@ -399,6 +409,56 @@ pub const ALL: &[Command] = &[
         shortcut: "Ctrl+,",
         scope: Scope::Global,
     },
+    Command {
+        name: SERVER_MANAGE,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: SERVER_SIGN_IN,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: SERVER_SIGN_OUT,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: ACCOUNT_SETTINGS,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: ADMIN_USERS,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: COLLAB_FOLLOW,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: COLLAB_STOP_FOLLOW,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: COLLAB_FLUSH,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: COLLAB_RELEASE_LOCK,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: ADMIN_COLLAB_SESSIONS,
+        shortcut: "",
+        scope: Scope::Global,
+    },
 ];
 
 pub fn ranked(query: &str, scope: Scope) -> Vec<&'static Command> {
@@ -544,5 +604,27 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn server_account_admin_and_collab_commands_are_global_with_no_default_shortcut() {
+        let added = [
+            SERVER_MANAGE,
+            SERVER_SIGN_IN,
+            SERVER_SIGN_OUT,
+            ACCOUNT_SETTINGS,
+            ADMIN_USERS,
+            COLLAB_FOLLOW,
+            COLLAB_STOP_FOLLOW,
+            COLLAB_FLUSH,
+            COLLAB_RELEASE_LOCK,
+            ADMIN_COLLAB_SESSIONS,
+        ];
+        for name in added {
+            let matches = ranked(name, Scope::Global);
+            assert_eq!(matches[0].name, name);
+            assert_eq!(matches[0].scope, Scope::Global);
+            assert_eq!(matches[0].shortcut, "");
+        }
     }
 }

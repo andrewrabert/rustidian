@@ -1,3 +1,4 @@
+pub use rustidian_client;
 pub use rustidian_core;
 pub use rustidian_core::{
     assets, autosave, bookmarks, callouts, commands, crdt, dataview, editor, elsewhere,
@@ -43,6 +44,9 @@ mod app;
 #[cfg(feature = "android")]
 #[allow(dead_code)]
 mod callout_ui;
+#[cfg(feature = "android")]
+#[allow(dead_code)]
+mod client_bridge;
 #[cfg(feature = "android")]
 #[allow(dead_code)]
 mod code_ui;

@@ -17,6 +17,29 @@ impl State {
     pub(super) fn picker_active(&self) -> bool {
         self.picker.active()
     }
+
+    pub(super) fn apply_remote_loaded(&mut self, result: Result<Option<String>, String>) {
+        match result {
+            Ok(Some(json)) => match library::parse(json.as_bytes()) {
+                Ok(items) => {
+                    self.items = items;
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error),
+            },
+            Ok(None) => {
+                self.items.clear();
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub(super) fn apply_remote_saved(&mut self, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.error = Some(error);
+        }
+    }
 }
 
 fn storage() -> Result<PathBuf, String> {
@@ -44,6 +67,13 @@ fn matches_query(entry: &Value, query: &str) -> bool {
 pub(super) fn open(state: &mut ExcalidrawViewState) {
     state.library.query.clear();
     state.library.open = true;
+    if state.host_bridge.remote_mode {
+        let request_id = state.host_bridge.alloc_request_id();
+        state
+            .host_bridge
+            .push(rustidian_protocol::plugin::PluginHostRequest::LoadDrawingLibrary { request_id });
+        return;
+    }
     match storage().and_then(|path| library::read(&path)) {
         Ok(items) => {
             state.library.items = items;
@@ -53,16 +83,43 @@ pub(super) fn open(state: &mut ExcalidrawViewState) {
     }
 }
 
-fn change(state: &mut State, update: impl FnOnce(&mut Vec<Value>)) -> bool {
-    match storage().and_then(|path| library::update(&path, update)) {
-        Ok(items) => {
-            state.items = items;
-            state.error = None;
-            true
+fn change(
+    state: &mut State,
+    host_bridge: &mut ExcalidrawHostBridge,
+    update: impl FnOnce(&mut Vec<Value>),
+) -> bool {
+    if host_bridge.remote_mode {
+        update(&mut state.items);
+        match library::serialize(&state.items).and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|e| format!("Cannot encode library UTF-8: {e}"))
+        }) {
+            Ok(json) => {
+                let request_id = host_bridge.alloc_request_id();
+                host_bridge.push(
+                    rustidian_protocol::plugin::PluginHostRequest::SaveDrawingLibrary {
+                        request_id,
+                        json,
+                    },
+                );
+                state.error = None;
+                true
+            }
+            Err(error) => {
+                state.error = Some(error);
+                false
+            }
         }
-        Err(error) => {
-            state.error = Some(error);
-            false
+    } else {
+        match storage().and_then(|path| library::update(&path, update)) {
+            Ok(items) => {
+                state.items = items;
+                state.error = None;
+                true
+            }
+            Err(error) => {
+                state.error = Some(error);
+                false
+            }
         }
     }
 }
@@ -79,7 +136,7 @@ pub(super) fn add(state: &mut ExcalidrawViewState, elements: &[Value], files: &V
     }
     let files = clipboard_files(&selected, files);
     let entry = library::item(selected, files);
-    change(&mut state.library, |items| {
+    change(&mut state.library, &mut state.host_bridge, |items| {
         library::merge(items, vec![entry])
     });
     state.library.query.clear();
@@ -109,7 +166,9 @@ pub(super) fn show(
         match result {
             Ok(Some(path)) => match library::import(&path) {
                 Ok(items) => {
-                    change(&mut state.library, |current| library::merge(current, items));
+                    change(&mut state.library, &mut state.host_bridge, |current| {
+                        library::merge(current, items)
+                    });
                 }
                 Err(error) => state.library.error = Some(error),
             },
@@ -141,17 +200,50 @@ pub(super) fn show(
                         state.library.error = Some(error);
                     }
                     if button(ui, "Export", "export") {
-                        let result = (|| {
-                            use std::io::Write;
-                            let path = unique_export_path(root, document, "excalidrawlib","");
-                            let bytes = library::serialize(&state.library.items)?;
-                            let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e| e.to_string())?;
-                            file.write_all(&bytes).map_err(|e| e.to_string())?;
-                            Ok::<_, String>(path)
-                        })();
-                        match result {
-                            Ok(path) => crate::notices::once(ui.ctx(), "drawing-library-export", format!("Exported {}", path.display())),
-                            Err(error) => state.library.error = Some(error),
+                        if state.host_bridge.remote_mode || root.as_os_str().is_empty() {
+                            match library::serialize(&state.library.items) {
+                                Ok(bytes) => {
+                                    let suggested_folder = document
+                                        .path
+                                        .parent()
+                                        .and_then(|p| p.to_str())
+                                        .map(|s| s.replace('\\', "/"))
+                                        .and_then(|s| rustidian_protocol::VaultPath::new_folder(s).ok())
+                                        .unwrap_or_else(rustidian_protocol::VaultPath::root);
+                                    let request_id = state.host_bridge.alloc_request_id();
+                                    state.host_bridge.push(
+                                        rustidian_protocol::plugin::PluginHostRequest::ExportToVault {
+                                            request_id,
+                                            suggested_folder,
+                                            stem: export_stem(&document.path),
+                                            extension: "excalidrawlib".into(),
+                                            bytes,
+                                        },
+                                    );
+                                }
+                                Err(error) => state.library.error = Some(error),
+                            }
+                        } else {
+                            let result = (|| {
+                                use std::io::Write;
+                                let path = unique_export_path(root, document, "excalidrawlib", "");
+                                let bytes = library::serialize(&state.library.items)?;
+                                let mut file = std::fs::OpenOptions::new()
+                                    .create_new(true)
+                                    .write(true)
+                                    .open(&path)
+                                    .map_err(|e| e.to_string())?;
+                                file.write_all(&bytes).map_err(|e| e.to_string())?;
+                                Ok::<_, String>(path)
+                            })();
+                            match result {
+                                Ok(path) => crate::notices::once(
+                                    ui.ctx(),
+                                    "drawing-library-export",
+                                    format!("Exported {}", path.display()),
+                                ),
+                                Err(error) => state.library.error = Some(error),
+                            }
                         }
                     }
                 });
@@ -159,7 +251,9 @@ pub(super) fn show(
                 if !state.selected.is_empty() && button(ui, "Add selection", "add") { add(state, elements, &drawing.data["files"]); }
                 if let Some(removed) = state.library.removed.clone()
                     && button(ui, "Undo removal", "undo-remove")
-                    && change(&mut state.library, |items| library::merge(items, vec![removed])) {
+                    && change(&mut state.library, &mut state.host_bridge, |items| {
+                        library::merge(items, vec![removed])
+                    }) {
                     state.library.removed = None;
                 }
                 if let Some(error) = &state.library.error {
@@ -209,7 +303,11 @@ pub(super) fn show(
                 }
                 if let Some(entry) = remove {
                     let id = entry["id"].clone();
-                    if change(&mut state.library, |items| items.retain(|item| item["id"] != id)) { state.library.removed = Some(entry); }
+                    if change(&mut state.library, &mut state.host_bridge, |items| {
+                        items.retain(|item| item["id"] != id)
+                    }) {
+                        state.library.removed = Some(entry);
+                    }
                 }
                 crate::ui_probe::record(ui.ctx(), "drawing-library-panel", ui.min_rect());
             });

@@ -1,5 +1,5 @@
 //! Host renderer and bounded process supervision for external native surfaces.
-use crate::plugin_protocol::{self, Frame, Painted, VERSION};
+use crate::plugin_protocol::{self, Frame, Painted, PluginHostRequest, VERSION};
 use eframe::egui;
 use std::{
     collections::HashMap,
@@ -85,6 +85,7 @@ pub struct Surface {
     focus_id: Option<egui::Id>,
     textures: HashMap<egui::TextureId, egui::TextureHandle>,
     last: Option<Painted>,
+    host_requests: Vec<PluginHostRequest>,
     pass: Option<u64>,
     sequence: u64,
     error: Option<String>,
@@ -92,6 +93,9 @@ pub struct Surface {
 impl Surface {
     pub fn set_focus_id(&mut self, id: egui::Id) {
         self.focus_id = Some(id);
+    }
+    pub fn take_host_requests(&mut self) -> Vec<PluginHostRequest> {
+        std::mem::take(&mut self.host_requests)
     }
     pub fn keyboard_focused(&self) -> bool {
         self.last
@@ -173,6 +177,7 @@ impl Surface {
                     for command in painted.viewport_commands.drain(..) {
                         ui.ctx().send_viewport_cmd(command);
                     }
+                    self.host_requests.append(&mut painted.host_requests);
                     self.last = Some(painted);
                     self.pass = Some(pass);
                 }

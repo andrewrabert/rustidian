@@ -1,19 +1,153 @@
 //! Drawboard adapter. The canvas implementation is loaded from its package.
 use super::{DocumentRender, DocumentRenderer, Plugin};
 use crate::{
-    plugin_protocol::{Frame, VERSION},
+    plugin_protocol::{
+        Frame, PluginHostRequest, PluginHostResponse, PluginVaultCapabilities, VERSION, VaultId,
+    },
     plugin_surface::Surface,
 };
 use rustidian::vault::Document;
 use std::{
     collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
 };
 
 #[derive(Default)]
 pub struct DrawingPlugin {
     input_blocked: bool,
+    vault_context: Option<(VaultId, PluginVaultCapabilities)>,
+    pending_host_requests: Vec<PluginHostRequest>,
+    pending_host_responses: Vec<PluginHostResponse>,
     states: HashMap<(u64, PathBuf), (Surface, bool)>,
+}
+
+impl DrawingPlugin {
+    #[allow(dead_code)]
+    pub fn set_vault_context(&mut self, vault_id: VaultId, capabilities: PluginVaultCapabilities) {
+        self.vault_context = Some((vault_id, capabilities));
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_vault_context(&mut self) {
+        self.vault_context = None;
+        self.pending_host_requests.clear();
+        self.pending_host_responses.clear();
+    }
+
+    #[allow(dead_code)]
+    pub fn drain_host_requests(&mut self) -> Vec<PluginHostRequest> {
+        std::mem::take(&mut self.pending_host_requests)
+    }
+
+    #[allow(dead_code)]
+    pub fn push_host_response(&mut self, response: PluginHostResponse) {
+        self.pending_host_responses.push(response);
+    }
+
+    fn local_vault_id(vault_root: &Path) -> VaultId {
+        let mut hasher = DefaultHasher::new();
+        vault_root.hash(&mut hasher);
+        VaultId::new(format!("local-{:016x}", hasher.finish()))
+    }
+
+    fn handle_local_host_request(
+        vault_root: &Path,
+        req: PluginHostRequest,
+    ) -> Option<PluginHostResponse> {
+        match req {
+            PluginHostRequest::ExportToVault {
+                request_id,
+                suggested_folder,
+                stem,
+                extension,
+                bytes,
+            } => {
+                let result = (|| -> Result<rustidian_protocol::VaultPath, String> {
+                    if stem.contains(['/', '\\'])
+                        || stem.is_empty()
+                        || matches!(stem.as_str(), "." | "..")
+                    {
+                        return Err("Invalid export filename.".into());
+                    }
+                    let base_dir = if suggested_folder.is_root() {
+                        vault_root.to_path_buf()
+                    } else {
+                        vault_root.join(suggested_folder.as_str())
+                    };
+                    std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
+                    let mut suffix = 0usize;
+                    let target = loop {
+                        let file_name = if suffix == 0 {
+                            format!("{stem}.{extension}")
+                        } else {
+                            format!("{stem} {suffix}.{extension}")
+                        };
+                        let candidate = base_dir.join(&file_name);
+                        if !candidate.exists() {
+                            break candidate;
+                        }
+                        suffix += 1;
+                    };
+                    let mut tmp =
+                        tempfile::NamedTempFile::new_in(&base_dir).map_err(|e| e.to_string())?;
+                    use std::io::Write;
+                    tmp.write_all(&bytes).map_err(|e| e.to_string())?;
+                    tmp.persist_noclobber(&target)
+                        .map_err(|e| e.error.to_string())?;
+                    let rel = target
+                        .strip_prefix(vault_root)
+                        .map_err(|e| e.to_string())?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    rustidian_protocol::VaultPath::new(rel).map_err(|e| e.to_string())
+                })();
+                Some(PluginHostResponse::Exported { request_id, result })
+            }
+            PluginHostRequest::ReadVaultAsset { request_id, path } => {
+                let result =
+                    std::fs::read(vault_root.join(path.as_str())).map_err(|e| e.to_string());
+                Some(PluginHostResponse::AssetBytes { request_id, result })
+            }
+            PluginHostRequest::LoadDrawingLibrary { request_id } => {
+                let result = rustidian::vaults::location()
+                    .and_then(|p| p.parent().map(|d| d.join("drawing-library.excalidrawlib")))
+                    .ok_or_else(|| "Cannot locate library storage.".to_owned())
+                    .and_then(|p| match std::fs::read_to_string(&p) {
+                        Ok(s) => Ok(Some(s)),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        Err(e) => Err(e.to_string()),
+                    });
+                Some(PluginHostResponse::DrawingLibraryLoaded { request_id, result })
+            }
+            PluginHostRequest::SaveDrawingLibrary { request_id, json } => {
+                let result = rustidian::vaults::location()
+                    .and_then(|p| p.parent().map(|d| d.join("drawing-library.excalidrawlib")))
+                    .ok_or_else(|| "Cannot locate library storage.".to_owned())
+                    .and_then(|p| std::fs::write(&p, json).map_err(|e| e.to_string()));
+                Some(PluginHostResponse::DrawingLibrarySaved { request_id, result })
+            }
+            PluginHostRequest::UpdateDrawingPointer { .. } => None,
+            PluginHostRequest::PickLocalFile { request_id, .. } => {
+                Some(PluginHostResponse::LocalFilePicked {
+                    request_id,
+                    result: Err("Host file picker RPC is unavailable for this request.".into()),
+                })
+            }
+            PluginHostRequest::AcquireAdvisoryLock { request_id, .. } => {
+                Some(PluginHostResponse::AdvisoryLockAcquired {
+                    request_id,
+                    result: Err("Advisory locks are not enabled on local vaults.".into()),
+                })
+            }
+            PluginHostRequest::ReleaseAdvisoryLock { request_id, .. } => {
+                Some(PluginHostResponse::AdvisoryLockReleased {
+                    request_id,
+                    result: Ok(()),
+                })
+            }
+        }
+    }
 }
 impl Plugin for DrawingPlugin {
     fn id(&self) -> &'static str {
@@ -27,7 +161,11 @@ impl Plugin for DrawingPlugin {
     }
     fn on_event(&mut self, event: &super::PluginEvent) {
         match event {
-            super::PluginEvent::VaultClosed => self.states.clear(),
+            super::PluginEvent::VaultClosed => {
+                self.states.clear();
+                self.pending_host_requests.clear();
+                self.pending_host_responses.clear();
+            }
             super::PluginEvent::FrameBegin { input_blocked } => self.input_blocked = *input_blocked,
         }
     }
@@ -61,12 +199,33 @@ impl DocumentRenderer for DrawingPlugin {
         let mut input = ui.input(|input| input.raw.clone());
         input.events = ui.input(|input| input.events.clone());
         input.screen_rect = Some(ui.available_rect_before_wrap());
+        let (vault_id, capabilities, legacy_vault_path) =
+            if let Some((ref id, ref caps)) = self.vault_context {
+                (id.clone(), caps.clone(), PathBuf::new())
+            } else {
+                let local_picker_dir =
+                    (!vault_root.as_os_str().is_empty()).then(|| vault_root.display().to_string());
+                (
+                    Self::local_vault_id(vault_root),
+                    PluginVaultCapabilities {
+                        can_write: true,
+                        excalidraw_crdt: false,
+                        advisory_locks: false,
+                        local_picker_dir,
+                    },
+                    vault_root.to_owned(),
+                )
+            };
+        let host_responses = std::mem::take(&mut self.pending_host_responses);
         let request = Frame {
             protocol: VERSION,
             sequence: 0,
             key: key.clone(),
             text: before.clone(),
-            vault: vault_root.to_owned(),
+            vault_id,
+            capabilities,
+            host_responses,
+            vault: legacy_vault_path,
             input,
             style: crate::plugin_protocol::wire_style(ui.style()),
             button_outlines: Some(crate::theme::button_outlines(ui.ctx())),
@@ -77,8 +236,17 @@ impl DocumentRenderer for DrawingPlugin {
             focus: false,
             font: None,
         };
+        let is_remote = self.vault_context.is_some();
         match surface.frame(ui, &executable, request) {
             Ok((edit, fallthrough)) => {
+                for host_req in surface.take_host_requests() {
+                    if is_remote {
+                        self.pending_host_requests.push(host_req);
+                    } else if let Some(resp) = Self::handle_local_host_request(vault_root, host_req)
+                    {
+                        self.pending_host_responses.push(resp);
+                    }
+                }
                 if !self.input_blocked && ui.is_enabled() && !fallthrough {
                     // The child consumes these for canvas zoom. Its input state
                     // is separate, so also reserve them here before egui's

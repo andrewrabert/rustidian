@@ -1,7 +1,7 @@
 //! Host adapter for a developer's separately installed native sidebar.
 use super::{PanelSpec, Plugin, PluginEvent, SIDEBAR, SidebarPanel};
 use crate::{
-    plugin_protocol::{Frame, VERSION},
+    plugin_protocol::{Frame, PluginVaultCapabilities, VERSION, VaultId},
     plugin_surface::Surface,
     theme,
 };
@@ -175,6 +175,9 @@ impl SidebarPanel for Sidebar {
             protocol: VERSION,
             sequence: 0,
             key: Default::default(),
+            vault_id: VaultId::new("local"),
+            capabilities: PluginVaultCapabilities::default(),
+            host_responses: Vec::new(),
             vault: Default::default(),
             text: String::new(),
             selection: None,
