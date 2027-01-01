@@ -1,0 +1,33 @@
+[package]
+name = "rustidian-core"
+version = "0.1.17"
+edition = "2024"
+rust-version = "1.95"
+description = "UI-agnostic vault engine, Markdown/metadata/query/dataview/graph, recovery, and snapshots for Rustidian"
+repository = "https://github.com/MasihMoafi/rustidian"
+license = "MIT"
+
+[dependencies]
+rustidian-protocol = { path = "../rustidian-protocol" }
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fastrand = "2"
+htmd = "0.8"
+imara-diff = { version = "0.2", default-features = false }
+notify = "9"
+nucleo-matcher = "0.3"
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
+redb = "5"
+regex = "1"
+rustix = { version = "1", features = ["event", "fs", "pipe", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize", "serialize"] }
+# Drawing snapshots must retain fractional coordinates exactly.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+walkdir = "3"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+trash = "5"

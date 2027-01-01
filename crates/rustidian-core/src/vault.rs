@@ -240,9 +240,9 @@ impl Document {
         })
     }
 
-    pub fn request_contents(&self, ctx: &egui::Context) {
+    pub fn request_contents_with_wake(&self, wake: Option<crate::paged::WakeCallback>) {
         if let DocumentKind::Loading(load) = &self.kind {
-            load.start_with_wake(Some(ctx.clone()));
+            load.start_with_wake(wake);
         }
     }
 
@@ -1657,39 +1657,7 @@ impl Vault {
                 if self.resolve_destination(&from, &target).as_deref() != Some(path) {
                     continue;
                 }
-                let line_start = text[..range.start].rfind('\n').map_or(0, |start| start + 1);
-                let line_end = text[range.end..]
-                    .find('\n')
-                    .map_or(text.len(), |end| range.end + end);
-                let prefix = &text[line_start..range.start];
-                let suffix = text[range.end..line_end].trim_end_matches('\r');
-                let mut before: String = prefix
-                    .chars()
-                    .rev()
-                    .take(50)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                if prefix.chars().count() > 50 {
-                    before.insert(0, '…');
-                }
-                let mut after: String = suffix.chars().take(70).collect();
-                if suffix.chars().count() > 70 {
-                    after.push('…');
-                }
-                mentions.push(LinkedMention {
-                    path: from.clone(),
-                    line: text[..range.start]
-                        .bytes()
-                        .filter(|byte| *byte == b'\n')
-                        .count()
-                        + 1,
-                    link: text[range.clone()].into(),
-                    range,
-                    before,
-                    after,
-                });
+                mentions.push(linked_mention(from.clone(), text, range));
             }
         }
         mentions.sort_by(|a, b| {
@@ -1989,7 +1957,47 @@ pub fn file_title(path: &Path) -> String {
     .into_owned()
 }
 
-fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+pub(crate) fn linked_mention(
+    path: PathBuf,
+    text: &str,
+    range: std::ops::Range<usize>,
+) -> LinkedMention {
+    let line_start = text[..range.start].rfind('\n').map_or(0, |start| start + 1);
+    let line_end = text[range.end..]
+        .find('\n')
+        .map_or(text.len(), |end| range.end + end);
+    let prefix = &text[line_start..range.start];
+    let suffix = text[range.end..line_end].trim_end_matches('\r');
+    let mut before: String = prefix
+        .chars()
+        .rev()
+        .take(50)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if prefix.chars().count() > 50 {
+        before.insert(0, '…');
+    }
+    let mut after: String = suffix.chars().take(70).collect();
+    if suffix.chars().count() > 70 {
+        after.push('…');
+    }
+    LinkedMention {
+        path,
+        line: text[..range.start]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1,
+        link: text[range.clone()].into(),
+        range,
+        before,
+        after,
+    }
+}
+
+pub(crate) fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     use pulldown_cmark::{Event, Options, Parser, Tag};
     let maths = if text.contains('$') {
         crate::math::spans(text)

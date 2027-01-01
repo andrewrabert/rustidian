@@ -1,46 +1,20 @@
-pub mod assets;
-pub mod autosave;
-pub mod bookmarks;
-pub mod callouts;
-pub mod commands;
-pub mod dataview;
-pub mod editor;
-pub mod elsewhere;
+pub use rustidian_core;
+pub use rustidian_core::{
+    assets, autosave, bookmarks, callouts, commands, dataview, editor, elsewhere, explorer_order,
+    folding, frecency, graph, graph_layout, highlight, home_note, html_import, html_layout,
+    inline_style, math, metadata, navigation, note_aids, operations, paths, phase_log, query,
+    recovery, recovery_capture, search, snapshot, structure, tab, tables, url_scheme, vault,
+    vaults, watcher, workspaces,
+};
+pub use rustidian_protocol;
+
 pub mod excalidraw;
-pub mod explorer_order;
-pub mod folding;
-pub mod frecency;
-pub mod graph;
-pub mod graph_layout;
-pub mod highlight;
-pub mod home_note;
-pub mod html_import;
-pub mod html_layout;
-pub mod inline_style;
-pub mod math;
-pub mod metadata;
 pub mod native_picker;
-pub mod navigation;
-pub mod note_aids;
-pub mod operations;
 pub mod paged;
-pub mod paths;
-pub mod phase_log;
-pub mod query;
-pub mod recovery;
-pub mod recovery_capture;
-pub mod search;
 pub mod shared_behavior;
 #[cfg(feature = "sidebar-sdk")]
 pub mod sidebar;
-pub mod structure;
-pub mod tab;
-pub mod tables;
-pub mod url_scheme;
-pub mod vault;
-pub mod vaults;
-pub mod watcher;
-pub mod workspaces;
+pub mod vault_ext;
 
 pub const APP_NAME: &str = "Rustidian";
 

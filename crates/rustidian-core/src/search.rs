@@ -71,6 +71,42 @@ impl FileMatcher {
         matcher
     }
 
+    /// Build a filename/alias matcher directly from an immutable [`VaultSnapshot`].
+    pub fn from_snapshot(snapshot: &crate::snapshot::VaultSnapshot) -> Self {
+        let mut note_paths: Vec<PathBuf> = snapshot
+            .notes
+            .iter()
+            .map(|note| PathBuf::from(note.path.as_str()))
+            .collect();
+        if !snapshot.busy_notes.is_empty() {
+            note_paths.extend(
+                snapshot
+                    .busy_notes
+                    .iter()
+                    .map(|path| PathBuf::from(path.as_str())),
+            );
+            note_paths
+                .sort_by_cached_key(|path| (path.to_string_lossy().to_lowercase(), path.clone()));
+        }
+        let mut matcher = Self::new(note_paths);
+        for note in &snapshot.notes {
+            let path = PathBuf::from(note.path.as_str());
+            for alias in note.aliases.iter() {
+                matcher.entries.push(Entry {
+                    path: path.clone(),
+                    label: alias.clone(),
+                });
+            }
+        }
+        matcher
+            .entries
+            .extend(snapshot.attachments.iter().map(|path| Entry {
+                path: PathBuf::from(path.as_str()),
+                label: path.as_str().to_owned(),
+            }));
+        matcher
+    }
+
     /// Filename search from note and attachment paths alone, before the content
     /// index has parsed any aliases.
     pub fn from_paths(notes: &[PathBuf], attachments: &[PathBuf]) -> Self {

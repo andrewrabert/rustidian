@@ -1,5 +1,5 @@
 [workspace]
-members = ["android", "crates/rustidian-protocol"]
+members = ["android", "crates/rustidian-protocol", "crates/rustidian-core"]
 default-members = ["."]
 
 [package]
@@ -35,6 +35,8 @@ path = "src/bin/drawing_plugin.rs"
 required-features = ["desktop"]
 
 [dependencies]
+rustidian-protocol = { path = "crates/rustidian-protocol" }
+rustidian-core = { path = "crates/rustidian-core" }
 egui = { version = "0.38", default-features = false, features = ["serde", "experimental"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.38", default-features = false, features = ["glow", "x11", "wayland", "clipboard", "links"] }

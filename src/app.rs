@@ -28,6 +28,7 @@ use egui_commonmark::CommonMarkCache;
 use rustidian::commands::Scope;
 use rustidian::tab::{ClosedTab, Destination, Tab, View};
 use rustidian::vault::{Document, Vault, outgoing_links};
+use rustidian::vault_ext::DocumentExt;
 use std::{
     path::{Path, PathBuf},
     sync::{

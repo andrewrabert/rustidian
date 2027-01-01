@@ -4,6 +4,7 @@ use egui_commonmark::CommonMarkCache;
 use rustidian::{
     tab::Tab,
     vault::{Document, Vault},
+    vault_ext::DocumentExt,
 };
 use std::{
     path::{Path, PathBuf},
