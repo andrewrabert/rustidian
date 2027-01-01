@@ -12,7 +12,7 @@
 
 | Surface | Path / Transport | Auth Required? | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Core REST & SSE API** | `/v1/*` | Depends on `auth_mode` (`/v1/health` and `/v1/capabilities` always open) | Full vault, note, attachment, search, graph, dataview, note-aids, recovery, profile, and admin API. |
+| **Core REST, SSE & Collab WS API** | `/v1/*` | Depends on `auth_mode` (`/v1/health` and `/v1/capabilities` always open) | Full vault, note, attachment, collaborative editing (`rustidian.collab.v1` WS + HTTP sync/presence/locks), search, graph, dataview, note-aids, recovery, profile, and admin API. |
 | **Discovery Metadata** | `/.well-known/*` | Always open | RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata, and JWKS. |
 | **Embedded OAuth 2.1 AS** | `/oauth/*` | Protocol-specific (PKCE / client auth / session) | Built-in OAuth 2.1 Authorization Server (active only when `auth_mode == "oauth2-embedded"`). |
 | **MCP Streamable HTTP** | `/mcp` | Depends on `auth_mode` | Model Context Protocol (`2025-11-25`) over HTTP `POST` / `GET` (SSE) / `DELETE`. |
@@ -309,7 +309,11 @@ allowed(caller, vault, op) =
 | `POST /v1/vaults`, `DELETE /v1/vaults/{id}` | — (`admin` on target for DELETE) | `owner`, `admin` | `vaults:write` |
 | `PATCH /v1/vaults/{id}`, `POST /reindex`, `PATCH /settings` | `admin` | Any with vault `admin` | `vaults:write` |
 | Read notes, outline, blocks, links, backlinks, properties, attachments, search, query, dataview, resolve links, graph, facets, templates, random, list trash | `read` | Any | `notes:read` |
-| Create/update/duplicate notes, import HTML, patch/delete properties, upload/import attachments, create folders/copy folders, rename/move entries, create drawings, daily/periodic/unique notes, restore trash, edit bookmarks/explorer-order/workspaces/table-layouts | `write` | `owner`, `admin`, `member` | `notes:write` |
+| `GET /v1/vaults/{id}/collab/ws` (`connectCollabWs`) — subscribe read-only | `read` | Any | `notes:read` *(upgrading a room subscription to `write` mode additionally requires `VaultPermission::Write`, non-`viewer` `ServerRole`, and `notes:write`)* |
+| `GET /v1/vaults/{id}/collab/sessions`, `GET /v1/vaults/{id}/notes/{path}:collab`, `GET /v1/vaults/{id}/presence`, `PUT /v1/vaults/{id}/presence`, `GET /v1/vaults/{id}/locks` | `read` | Any | `notes:read` *(viewers may publish reading-only presence; non-GUI agent presence obeys `vault.settings.collab.show_agent_presence`)* |
+| `POST /v1/vaults/{id}/notes/{path}:collab/sync` (`syncNoteCollab`) | `read` (pull-only) / `write` (when `updates_b64` non-empty) | Any (`read`) / `owner`, `admin`, `member` (`write`) | `notes:read` *(submitting non-empty `updates_b64` or `flush: true` also requires `notes:write` + vault `write`)* |
+| Create/update/patch/duplicate notes (`PUT`/`PATCH /notes/{path}`), flush collab (`POST /notes/{path}:collab/flush`), acquire/renew advisory lock (`POST /locks/{path}` with `force=false`), release own lock (`DELETE /locks/{path}` with `force=false`), import HTML, patch/delete properties, upload/import attachments, create folders/copy folders, rename/move entries, create drawings, daily/periodic/unique notes, restore trash, edit bookmarks/explorer-order/workspaces/table-layouts | `write` | `owner`, `admin`, `member` | `notes:write` |
+| Force-acquire or force-release another user's advisory lock (`POST` or `DELETE /v1/vaults/{id}/locks/{path}` with `force=true`) | `admin` | Any with vault `admin` (or server `owner`/`admin`) | `notes:write` *(audited as `lock.force_released`)* |
 | `POST /v1/vaults/{id}/entries/trash` | `write` | `owner`, `admin`, `member` | `notes:delete` |
 | List/read/diff File Recovery snapshots | `read` | Any | `recovery:read` |
 | Restore File Recovery snapshot | `write` | `owner`, `admin`, `member` | `recovery:write` |
@@ -317,9 +321,28 @@ allowed(caller, vault, op) =
 | `GET /v1/me*`, `GET /v1/profile/*` | — | Any authenticated user | `profile:read` |
 | `PATCH /v1/me`, `POST /v1/me/password`, manage own sessions/PATs/consents, update `/v1/profile/*` | — | Any authenticated user | `profile:write` |
 | `/v1/admin/users*`, `/v1/admin/invites*` | — | `owner`, `admin` | `admin:users` |
-| `/v1/admin/oauth-clients*`, `/v1/admin/audit-log` | — | `owner`, `admin` | `admin:server` |
+| `/v1/admin/oauth-clients*`, `/v1/admin/audit-log`, `GET /v1/admin/collab/sessions`, `DELETE /v1/admin/collab/sessions/{session_id}` | — | `owner`, `admin` | `admin:server` |
 
 > **Vault Visibility & Existence Privacy**: When a caller has `VaultPermission == "none"` for a vault, `GET /v1/vaults` omits that vault, and direct requests to `/v1/vaults/{vault_id}/*` return `404 Not Found` (avoiding vault-ID enumeration) unless the caller has `admin:users`/`admin:server`.
+
+### 4.3 WebSocket Collaboration Authentication & Mid-Session Revocation
+
+Real-time collaborative editing runs over a single multiplexed WebSocket per open vault at `GET /v1/vaults/{vault_id}/collab/ws` (`connectCollabWs`) as specified in [MULTIUSER_EDITING.md](../MULTIUSER_EDITING.md) §4 & §9.1.
+
+1. **Subprotocol Negotiation**:
+   - Clients MUST send `Sec-WebSocket-Protocol: rustidian.collab.v1` on the HTTP upgrade request. The server echoes `Sec-WebSocket-Protocol: rustidian.collab.v1` on `101 Switching Protocols` and rejects missing or unsupported subprotocols with `400 invalid_request`.
+2. **Bearer Authentication & Constrained Browser Clients**:
+   - **Native Desktop, Android, CLI & Server-to-Server Clients**: Authenticate with the standard `Authorization: Bearer <oauth_jwt_or_pat>` HTTP header during the WebSocket upgrade handshake.
+   - **Browser WebSocket Clients** (which cannot attach custom `Authorization` headers to `new WebSocket(...)`): May pass a short-lived (`<= 30 s`), single-use opaque ticket via the WebSocket subprotocol list (`Sec-WebSocket-Protocol: rustidian.collab.v1, rustidian.auth.<ticket>`). Bearer tokens and WS tickets MUST NEVER be placed in URL query strings so credentials never leak into reverse-proxy, CDN, or server access logs.
+   - Connecting requires `notes:read` scope and at least `VaultPermission::Read` on `{vault_id}`. Upgrading any document subscription (`subscribe_doc`) to `mode: "write"` additionally requires `vault.settings.collab.enabled == true`, `ServerRole != Viewer`, `VaultPermission::Write`, and `notes:write` scope (plus `vault_id` allowed by PAT `vault_ids` if applicable). Any `doc_update` frame sent on a read-only subscription is dropped untouched with `error(forbidden)`, logged, and disconnects the peer after repeated violations.
+3. **Strict `Origin` Header Validation (CSWSH Defense)**:
+   - Identical to `/mcp` (§5.1), `rustidian-server` validates the HTTP `Origin` header on every upgrade to `/v1/vaults/{vault_id}/collab/ws` even when `auth_mode == "none"`:
+     - Absent `Origin` is permitted for native desktop/Android/CLI clients.
+     - Present `Origin` MUST match `public_base_url`, a loopback origin (`http://127.0.0.1:<port>` / `http://localhost:<port>`), or an explicit `collab.allowed_origins` entry; otherwise the upgrade is rejected before switching protocols with `403 Forbidden` (`code: "forbidden"`).
+4. **Immediate Mid-Session Revocation & Permission Changes**:
+   - Every live WebSocket session subscribes to the server's internal authorization revocation bus:
+     - **Grant downgrade (`write -> read`)**: Immediately downgrades all active `write` document subscriptions on the socket to `mode: "read"` and pushes a `permission_changed` frame so read-only observation continues safely without allowing further mutations.
+     - **Grant removal (`-> none`), user suspension/deletion, session/PAT/OAuth client revocation, JWT expiry without refresh, or admin force disconnect (`DELETE /v1/admin/collab/sessions/{session_id}`)**: Immediately flushes any dirty in-memory CRDT state to disk, sends a `permission_revoked` frame (`reason`: `grant_removed`, `user_suspended`, `session_revoked`, `oauth_client_revoked`, `token_expired`, or `admin_disconnected`), and closes the WebSocket with close code `4001` (unauthorized) or `4003` (forbidden).
 
 ---
 
@@ -390,7 +413,7 @@ Two entry points expose identical newline-delimited JSON-RPC 2.0 over `stdin`/`s
 
 - All REST endpoints live under `/v1`. Additive fields and optional query parameters are backward-compatible within `/v1`; breaking contract changes increment the major path prefix (`/v2`).
 - Vault-relative paths (`{path}`) MUST use POSIX forward slashes (`/`), MUST NOT start with `/`, MUST NOT contain `..` or NUL bytes, and MUST resolve inside the vault root (symlinks escaping the vault root are rejected with `400 invalid_request` or `403 forbidden`).
-- For custom-method note endpoints with a colon suffix (`/v1/vaults/{vault_id}/notes/{path}:outline`, `:blocks`, `:links`, `:backlinks`, `:properties`, `:properties/{key}`, `:duplicate`, `:import-html`), clients MUST percent-encode `/` inside `{path}` as `%2F` (e.g., `GET /v1/vaults/demo/notes/Projects%2FRoadmap.md:outline`).
+- For custom-method note endpoints with a colon suffix (`/v1/vaults/{vault_id}/notes/{path}:outline`, `:blocks`, `:links`, `:backlinks`, `:properties`, `:properties/{key}`, `:duplicate`, `:import-html`, `:collab`, `:collab/sync`, `:collab/flush`), clients MUST percent-encode `/` inside `{path}` as `%2F` (e.g., `GET /v1/vaults/demo/notes/Projects%2FRoadmap.md:outline`).
 
 ### 6.2 Byte-Exact Markdown & Atomic Save Guarantees
 
@@ -414,8 +437,11 @@ Every note, attachment, and mutable vault/profile metadata document exposes:
 | Conflict copy | `If-Match: "<stale>"` + `on_conflict=copy` | Preserves existing file untouched; writes incoming bytes atomically to `<stem> conflict copy.<ext>` (or `<stem> conflict copy N.<ext>` if that path already exists, matching `src/vault.rs`), returns `201 Created` with `conflict_copy_of: "<original-path>"`. |
 | Force overwrite | `on_conflict=overwrite` | Captures displaced disk bytes into File Recovery first, then atomically writes incoming bytes (`200 OK` with `snapshot_version_id`). |
 | Unconditional `PUT` | *(no `If-Match`, default `on_conflict=fail`)* | Allowed for simple scripts; still snapshots displaced bytes into File Recovery per vault policy. Interactive clients (desktop, web, MCP) SHOULD always send `If-Match`. |
+| Concurrent surgical `PATCH` (`patchNote`) | `base_revision` + `edits` OR `three_way_text` (optional `If-Match`, `X-Rustidian-Lock-Id`) | When a live CRDT `CollabRoom` is active, maps `edits` (UTF-8 byte spans) or `imara-diff` hunks from `three_way_text` onto CRDT relative anchors and injects one atomic `origin="http-patch"` transaction—merging cleanly with live human edits without moving peer cursors or disrupting undo history. Returns `412` (`revision_mismatch`) if `strict: true` and `base_revision` is unknown or overlaps an ambiguous edit. |
 
 **`412 Precondition Failed` payload (`RevisionMismatchProblem`)**:
+
+When a stateless `PUT` fails while a collaborative session is active on the note, `RevisionMismatchProblem` includes optional `active_collab_session` and `active_editors_count` fields signaling the caller to switch to `PATCH /v1/vaults/{vault_id}/notes/{path}` (`patchNote`) or `POST /v1/vaults/{vault_id}/notes/{path}:collab/sync` (`syncNoteCollab`):
 
 ```json
 {
@@ -426,7 +452,9 @@ Every note, attachment, and mutable vault/profile metadata document exposes:
   "detail": "The note was modified externally since revision rev_41_a1b2c3d4.",
   "current_revision": "rev_42_9f86d081",
   "current_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-  "modified_at": "2026-04-15T14:32:10Z"
+  "modified_at": "2026-04-15T14:32:10Z",
+  "active_collab_session": true,
+  "active_editors_count": 2
 }
 ```
 
@@ -452,7 +480,7 @@ data: {"id":"1043","event":"heartbeat","vault_id":"demo","vault_revision":42,"ti
 ```
 
 - **Envelope (`VaultEventEnvelope`)**: Required fields `id`, `event`, `vault_id`, `vault_revision`, `timestamp`, `payload`; optional nullable `mutation_id` (client-supplied or server-generated mutation correlation ID for self-save deduplication).
-- **Canonical event types (20)**: `note.upserted`, `note.deleted`, `note.renamed`, `folder.created`, `folder.deleted`, `attachment.upserted`, `attachment.deleted`, `config.changed`, `trash.changed`, `recovery.snapshot_recorded`, `recovery.cleared`, `bookmarks.updated`, `explorer_order.updated`, `workspaces.updated`, `table_layouts.updated`, `profile.updated`, `auth.permissions_changed`, `vault.reindexed`, `vault.resync_required`, `heartbeat`.
+- **Canonical event types (24)**: `note.upserted`, `note.deleted`, `note.renamed`, `folder.created`, `folder.deleted`, `attachment.upserted`, `attachment.deleted`, `config.changed`, `trash.changed`, `recovery.snapshot_recorded`, `recovery.cleared`, `bookmarks.updated`, `explorer_order.updated`, `workspaces.updated`, `table_layouts.updated`, `profile.updated`, `auth.permissions_changed`, `vault.reindexed`, `vault.resync_required`, `collab.session_started`, `collab.session_ended`, `collab.presence_changed`, `lock.changed`, `heartbeat`.
 - **Resumability**: Clients reconnect with `Last-Event-ID: 1042` (or `?last_event_id=1042`). If the event is still in the server's ring buffer (default 2,048 events), all subsequent events are replayed in order. If evicted, the server emits `event: vault.resync_required` so the client refreshes `/tree` and open tabs.
 - **Keepalive**: Server sends an `event: heartbeat` JSON frame every 30 seconds to prevent idle reverse-proxy timeouts.
 
@@ -472,20 +500,22 @@ Collection endpoints (`/v1/vaults/{id}/notes`, `/attachments`, `/trash`, `/searc
 
 ### 6.8 RFC 9457 Problem Details Error Contract
 
-All non-2xx error responses on `/v1/*` (and non-OAuth errors) MUST return `Content-Type: application/problem+json` conforming to RFC 9457 with one of the 15 canonical `code` values:
+All non-2xx error responses on `/v1/*` (and non-OAuth errors) MUST return `Content-Type: application/problem+json` conforming to RFC 9457 with one of the 17 canonical `code` values:
 
 | `code` | Typical HTTP Status | Retryable? | Notes |
 | :--- | :---: | :---: | :--- |
 | `invalid_request` | `400` | No | Malformed JSON, invalid query grammar, invalid path/traversal, unsupported MCP protocol version. |
 | `unauthorized` | `401` | After re-auth | Missing, expired, invalid, or wrong-audience token; includes `WWW-Authenticate`. |
 | `insufficient_scope` | `403` | After step-up | Valid token lacks required OAuth scope; includes `WWW-Authenticate` (`error="insufficient_scope"`) and `required_scopes`. |
-| `forbidden` | `403` | No | Denied by `ServerRole`, `VaultPermission`, PAT `vault_ids`, or disallowed MCP `Origin`. |
+| `forbidden` | `403` | No | Denied by `ServerRole`, `VaultPermission`, PAT `vault_ids`, or disallowed MCP/collab `Origin`. |
 | `not_found` | `404` | No | Vault, note, attachment, version, trash item, user, or expired MCP session not found. |
 | `conflict` | `409` | No | Target already exists (noclobber `POST`), duplicate username/workspace, or last-owner invariant. |
-| `revision_mismatch` | `412` | After merge | `If-Match` / `If-None-Match` failed; includes `current_revision`, `current_sha256`, `modified_at`. |
-| `payload_too_large` | `413` | No | Body exceeds `limits.max_note_bytes` or `limits.max_attachment_bytes`. |
+| `collab_limit_reached` | `409` | After editor leaves | Active collaborative editors on the target note reached `min(vault.collab.max_editors_per_note, server.limits.max_collab_editors_per_note)`. |
+| `revision_mismatch` | `412` | After merge | `If-Match` / `If-None-Match` failed; includes `current_revision`, `current_sha256`, `modified_at`, and optional `active_collab_session` / `active_editors_count`. |
+| `payload_too_large` | `413` | No | Body exceeds `limits.max_note_bytes`, `limits.max_attachment_bytes`, or `limits.max_collab_update_bytes`. |
 | `unsupported_media_type` | `415` | No | Unsupported request `Content-Type`. |
-| `unprocessable_entity` | `422` | No | Unsafe surgical YAML frontmatter isolation or unconvertible HTML input. |
+| `unprocessable_entity` | `422` | No | Unsafe surgical YAML frontmatter isolation, invalid byte-range edit bounds, or unconvertible HTML input. |
+| `locked` | `423` | After unlock/expiry | Target entry is held under an active advisory lease lock by another user/session; returns `LockedProblem` (`lock_id`, `owner_user_id`, `owner_display_name`, `expires_at`, `reason`). |
 | `rate_limited` | `429` | Yes | Exceeded rate limit; honor `Retry-After`. |
 | `auth_disabled` | `501` | No | OAuth or account endpoint called while `auth_mode == "none"`. |
 | `capability_unsupported` | `501` | No | Operation not supported in current `auth_mode` (e.g., `/v1/me/password` in `oauth2-external`). |

@@ -49,13 +49,15 @@ tags:
   - name: Self-Service Account
     description: Authenticated user profile, password, sessions, Personal Access Tokens, and OAuth consents.
   - name: Admin & Users
-    description: Server owner/admin endpoints for users, vault grants, invites, OAuth clients, and audit log.
+    description: Server owner/admin endpoints for users, vault grants, invites, OAuth clients, active collab sessions, and audit log.
   - name: Vaults & Sync
     description: Vault catalog, indexing status, read-only .obsidian configuration, and SSE delta stream.
+  - name: Collaboration, Presence & Locks
+    description: Real-time CRDT collaborative editing (rustidian.collab.v1), HTTP CRDT sync/flush, ephemeral presence, and advisory lease locks.
   - name: Tree, Folders & Trash
     description: Vault listing, folder management, link-aware rename/move, and reversible trash.
   - name: Notes & Metadata
-    description: Byte-exact note CRUD, large-file paging, HTML import, outline, blocks, links, backlinks, and surgical frontmatter edits.
+    description: Byte-exact note CRUD, concurrent surgical patching, large-file paging, HTML import, outline, blocks, links, backlinks, and surgical frontmatter edits.
   - name: Attachments & Drawings
     description: Binary attachment management and .excalidraw.md creation.
   - name: Search, Query & Dataview
@@ -1180,6 +1182,74 @@ paths:
         "501":
           $ref: "#/components/responses/AuthDisabledOrUnsupported"
 
+  /v1/admin/collab/sessions:
+    get:
+      tags: [Admin & Users]
+      operationId: adminListCollabSessions
+      summary: List live collaborative WebSocket sessions across all vaults
+      description: >-
+        Returns a cursor-paginated inventory of active `rustidian.collab.v1`
+        WebSocket sessions across the server, filterable by `vault_id` and
+        `user_id`.
+      security:
+        - oauth2: ["admin:server"]
+        - bearerAuth: []
+      parameters:
+        - name: vault_id
+          in: query
+          required: false
+          description: Filter sessions to a specific vault identifier.
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          required: false
+          description: Filter sessions to a specific user identifier.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated list of active collaborative sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminCollabSessionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/admin/collab/sessions/{session_id}:
+    delete:
+      tags: [Admin & Users]
+      operationId: adminDisconnectCollabSession
+      summary: Force-flush and disconnect a live collaborative session
+      description: >-
+        Flushes any dirty in-memory CRDT state for rooms held by the target
+        session, pushes a `permission_revoked` (`reason: "admin_disconnected"`)
+        frame, closes the WebSocket, and records an `admin.collab.disconnect`
+        audit log entry.
+      security:
+        - oauth2: ["admin:server"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "204":
+          description: Collaborative session flushed and disconnected.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
   # ============================================================================
   # 5. Vaults & Realtime Sync (/v1/vaults)
   # ============================================================================
@@ -1611,6 +1681,7 @@ paths:
         - bearerAuth: []
       parameters:
         - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/RustidianLockId"
       requestBody:
         required: true
         content:
@@ -1638,6 +1709,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /v1/vaults/{vault_id}/entries/move:
     post:
@@ -1649,6 +1722,7 @@ paths:
         - bearerAuth: []
       parameters:
         - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/RustidianLockId"
       requestBody:
         required: true
         content:
@@ -1672,6 +1746,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /v1/vaults/{vault_id}/entries/trash:
     post:
@@ -1686,6 +1762,7 @@ paths:
         - bearerAuth: []
       parameters:
         - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/RustidianLockId"
       requestBody:
         required: true
         content:
@@ -1709,6 +1786,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /v1/vaults/{vault_id}/trash:
     get:
@@ -1965,6 +2044,7 @@ paths:
         - $ref: "#/components/parameters/NotePath"
         - $ref: "#/components/parameters/IfMatch"
         - $ref: "#/components/parameters/IfNoneMatch"
+        - $ref: "#/components/parameters/RustidianLockId"
         - name: on_conflict
           in: query
           required: false
@@ -2019,6 +2099,447 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "423":
+          $ref: "#/components/responses/Locked"
+
+    patch:
+      tags: [Notes & Metadata]
+      operationId: patchNote
+      summary: Apply concurrent surgical edits or a 3-way merge to a note
+      description: >-
+        Applies either UTF-8 byte-range edits (`edits`) or a 3-way text merge
+        (`three_way_text`) relative to `base_revision`. When a live collaborative
+        CRDT session (`CollabRoom`) is active for the note, edits are translated
+        to CRDT relative anchors and injected atomically (`origin: "http-patch"`)
+        without disrupting live human collaborators' cursors or undo history.
+      security:
+        - oauth2: ["notes:write"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/NotePath"
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/RustidianLockId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotePatchRequest"
+      responses:
+        "200":
+          description: Patch merged and applied cleanly.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            X-Rustidian-Revision:
+              $ref: "#/components/headers/RustidianRevision"
+            X-Rustidian-SHA256:
+              $ref: "#/components/headers/RustidianSha256"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotePatchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/notes/{path}:collab:
+    get:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: getNoteCollabStatus
+      summary: Get collaborative session status for a note
+      description: >-
+        Returns active CRDT room metadata, participant roster, dirty-flush
+        state, and any active advisory lock for `{path}`. Forward slashes inside
+        `{path}` MUST be percent-encoded (`%2F`).
+      security:
+        - oauth2: ["notes:read"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/NotePath"
+      responses:
+        "200":
+          description: Current collaborative status for the note.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoteCollabStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/notes/{path}:collab/sync:
+    post:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: syncNoteCollab
+      summary: Exchange CRDT state vectors and deltas over HTTP
+      description: >-
+        HTTP fallback for offline WAL convergence, CLI/mobile batch sync, or
+        proxies that block WebSockets. Pull-only sync (`updates_b64` empty)
+        requires `notes:read` and vault `read`; submitting non-empty
+        `updates_b64` additionally requires `notes:write` scope and vault
+        `write` permission (non-`viewer` role). Forward slashes inside `{path}`
+        MUST be percent-encoded (`%2F`).
+      security:
+        - oauth2: ["notes:read"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/NotePath"
+        - $ref: "#/components/parameters/RustidianLockId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollabSyncRequest"
+      responses:
+        "200":
+          description: Converged server state vector and missing CRDT update delta.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollabSyncResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/notes/{path}:collab/flush:
+    post:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: flushNoteCollab
+      summary: Force immediate atomic disk materialization of a collaborative note
+      description: >-
+        Atomically flushes any pending in-memory CRDT edits for `{path}` to its
+        ordinary UTF-8 Markdown file on disk, optionally capturing a File
+        Recovery snapshot. Forward slashes inside `{path}` MUST be
+        percent-encoded (`%2F`).
+      security:
+        - oauth2: ["notes:write"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/NotePath"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollabFlushRequest"
+      responses:
+        "200":
+          description: Materialization result.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            X-Rustidian-Revision:
+              $ref: "#/components/headers/RustidianRevision"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollabFlushResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/collab/ws:
+    get:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: connectCollabWs
+      summary: Open a multiplexed collaborative editing WebSocket for a vault
+      description: >-
+        Upgrades to a single multiplexed WebSocket per open vault using the
+        `rustidian.collab.v1` subprotocol for live UTF-8 Markdown and Excalidraw
+        CRDT updates plus ephemeral cursor awareness. Connecting requires
+        `notes:read` scope and vault `read` permission; subscribing to a
+        document in `write` mode additionally requires `notes:write` scope,
+        vault `write` permission, and a non-`viewer` `ServerRole`. Enforces
+        strict HTTP `Origin` validation and immediate mid-session revocation.
+      security:
+        - oauth2: ["notes:read"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - name: Sec-WebSocket-Protocol
+          in: header
+          required: true
+          description: >-
+            Required WebSocket subprotocol (`rustidian.collab.v1`). Browser
+            clients unable to send `Authorization` headers may append a
+            single-use ticket subprotocol (`rustidian.collab.v1, rustidian.auth.<ticket>`).
+          schema:
+            type: string
+            default: "rustidian.collab.v1"
+            example: "rustidian.collab.v1"
+      responses:
+        "101":
+          description: Switching Protocols — upgraded to `rustidian.collab.v1` WebSocket stream.
+          headers:
+            Sec-WebSocket-Protocol:
+              description: Negotiated collaborative editing wire subprotocol.
+              schema:
+                type: string
+                enum: ["rustidian.collab.v1"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 'Collaborative editor limit reached (`code: "collab_limit_reached"`).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/collab/sessions:
+    get:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: listCollabSessions
+      summary: List active collaborative editing rooms in a vault
+      security:
+        - oauth2: ["notes:read"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+      responses:
+        "200":
+          description: Active collaborative rooms and participants in the vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollabSessionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/presence:
+    get:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: getVaultPresence
+      summary: List active ephemeral collaborator and agent presence entries
+      security:
+        - oauth2: ["notes:read"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - name: path
+          in: query
+          required: false
+          description: Optional vault-relative path filter.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active ephemeral presence entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultPresenceResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+    put:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: setVaultPresence
+      summary: Publish or refresh ephemeral presence for an HTTP, CLI, or MCP client
+      security:
+        - oauth2: ["notes:read"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetPresenceRequest"
+      responses:
+        "200":
+          description: Published ephemeral presence entry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PresenceEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/locks:
+    get:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: listVaultLocks
+      summary: List active advisory lease locks in a vault
+      security:
+        - oauth2: ["notes:read"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - name: prefix
+          in: query
+          required: false
+          description: Optional vault-relative path prefix filter (e.g., `Assets/`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active advisory lease locks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LockListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+  /v1/vaults/{vault_id}/locks/{path}:
+    post:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: acquireEntryLock
+      summary: Acquire or renew an advisory lease lock on a vault entry
+      description: >-
+        Acquires a renewable TTL lease lock (for binary attachments or non-CRDT
+        files), or renews an existing lease held by the caller. Returns `423
+        Locked` if another user holds an active lease unless `force: true` is
+        supplied by a vault `admin` or server `owner`/`admin`.
+      security:
+        - oauth2: ["notes:write"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/LockPath"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcquireLockRequest"
+      responses:
+        "200":
+          description: Advisory lease lock acquired or renewed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdvisoryLock"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
+
+    delete:
+      tags: ["Collaboration, Presence & Locks"]
+      operationId: releaseEntryLock
+      summary: Release an advisory lease lock on a vault entry
+      description: >-
+        Releases the caller's active advisory lock on `{path}`. Passing
+        `force=true` breaks another user's lock and requires vault `admin` or
+        server `owner`/`admin` privileges (recorded as `lock.force_released`).
+      security:
+        - oauth2: ["notes:write"]
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/LockPath"
+        - name: lock_id
+          in: query
+          required: false
+          description: Specific lock lease ID to release (defaults to caller's active lock on `{path}`).
+          schema:
+            type: string
+        - name: force
+          in: query
+          required: false
+          description: Force-release a lock owned by another user (requires vault `admin` or server `owner`/`admin`).
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "204":
+          description: Advisory lock released.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/AuthDisabledOrUnsupported"
 
   /v1/vaults/{vault_id}/notes/{path}:duplicate:
     post:
@@ -2512,6 +3033,7 @@ paths:
         - $ref: "#/components/parameters/AttachmentPath"
         - $ref: "#/components/parameters/IfMatch"
         - $ref: "#/components/parameters/IfNoneMatch"
+        - $ref: "#/components/parameters/RustidianLockId"
       requestBody:
         required: true
         content:
@@ -2550,6 +3072,8 @@ paths:
           $ref: "#/components/responses/PreconditionFailed"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /v1/vaults/{vault_id}/drawings:
     post:
@@ -4323,15 +4847,15 @@ components:
           scopes:
             "vaults:read": List vaults, read tree, config, status, and subscribe to vault SSE events.
             "vaults:write": Register/update/unregister vaults, trigger reindex, and modify vault settings.
-            "notes:read": Read notes, attachments, outline, blocks, links, backlinks, properties, search, dataview, graph, templates, and trash list.
-            "notes:write": Create/update/rename/move/duplicate notes, edit frontmatter, import attachments/HTML, create folders/drawings/daily/periodic/unique notes, restore trash, and edit bookmarks/workspaces/layouts.
+            "notes:read": Read notes, attachments, outline, blocks, links, backlinks, properties, search, dataview, graph, templates, trash list, read-only collaborative sessions/sync, presence, and advisory locks.
+            "notes:write": Create/update/patch/rename/move/duplicate notes, collaborative CRDT editing/flush, advisory locks, edit frontmatter, import attachments/HTML, create folders/drawings/daily/periodic/unique notes, restore trash, and edit bookmarks/workspaces/layouts.
             "notes:delete": Move notes, attachments, or folders to vault trash.
             "recovery:read": List and read local File Recovery snapshots and diffs.
             "recovery:write": Restore File Recovery snapshots or clear snapshot history.
             "profile:read": Read own user account (`/v1/me`) and synced user profile preferences, hotkeys, theme CSS, home note, frecency, and drawing library.
             "profile:write": Update own user account, sessions, PATs, OAuth consents, and synced user profile preferences.
             "admin:users": Manage users, roles, invites, password resets, sessions, and per-vault ACL grants.
-            "admin:server": Manage OAuth clients and read the server audit log.
+            "admin:server": Manage OAuth clients, inspect/disconnect active collaborative sessions, and read the server audit log.
             "offline_access": Request rotating refresh tokens for long-lived non-interactive clients.
     bearerAuth:
       type: http
@@ -4369,6 +4893,14 @@ components:
       in: path
       required: true
       description: Vault-relative POSIX path to an attachment file (no leading `/`, no `..` segments).
+      schema:
+        type: string
+        minLength: 1
+    LockPath:
+      name: path
+      in: path
+      required: true
+      description: Vault-relative POSIX path to a note, drawing, or binary attachment (no leading `/`, no `..` segments).
       schema:
         type: string
         minLength: 1
@@ -4476,6 +5008,15 @@ components:
         for create-only / noclobber semantics.
       schema:
         type: string
+    RustidianLockId:
+      name: X-Rustidian-Lock-Id
+      in: header
+      required: false
+      description: >-
+        Active advisory lock lease ID (`lock_id`) required when writing,
+        patching, renaming, moving, or trashing a locked entry.
+      schema:
+        type: string
     McpProtocolVersion:
       name: MCP-Protocol-Version
       in: header
@@ -4576,6 +5117,12 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/ProblemDetails"
+    Locked:
+      description: 'Target resource is held under an active advisory lease lock by another user or session (`code: "locked"`).'
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/LockedProblem"
     RateLimited:
       description: Caller exceeded rate limit.
       headers:
@@ -4646,10 +5193,12 @@ components:
         - "forbidden"
         - "not_found"
         - "conflict"
+        - "collab_limit_reached"
         - "revision_mismatch"
         - "payload_too_large"
         - "unsupported_media_type"
         - "unprocessable_entity"
+        - "locked"
         - "rate_limited"
         - "auth_disabled"
         - "capability_unsupported"
@@ -4704,6 +5253,37 @@ components:
             modified_at:
               type: string
               format: date-time
+            active_collab_session:
+              type: boolean
+              description: True when a live collaborative CRDT session is active on the note; callers should prefer `patchNote` or `syncNoteCollab`.
+            active_editors_count:
+              type: integer
+              minimum: 0
+              description: Number of write-capable editors currently attached to the active collaborative session.
+
+    LockedProblem:
+      allOf:
+        - $ref: "#/components/schemas/ProblemDetails"
+        - type: object
+          required: [lock_id, owner_user_id, owner_display_name, expires_at]
+          properties:
+            code:
+              type: string
+              enum: ["locked"]
+            lock_id:
+              type: string
+            owner_user_id:
+              type: string
+            owner_display_name:
+              type: string
+            expires_at:
+              type: string
+              format: date-time
+            reason:
+              type: ["string", "null"]
+            path:
+              type: string
+              description: Vault-relative path holding the blocking advisory lease lock.
 
     # --------------------------------------------------------------------------
     # 1. System & Discovery Schemas
@@ -4754,6 +5334,7 @@ components:
             - excalidraw
             - html_import
             - paged_large_files
+            - realtime_collab
           properties:
             oauth_dcr:
               type: boolean
@@ -4771,6 +5352,8 @@ components:
               type: boolean
             paged_large_files:
               type: boolean
+            realtime_collab:
+              type: boolean
         limits:
           type: object
           required:
@@ -4780,6 +5363,9 @@ components:
             - default_page_bytes
             - max_list_limit
             - sse_replay_buffer
+            - max_collab_editors_per_note
+            - collab_flush_debounce_ms
+            - max_collab_update_bytes
           properties:
             max_note_bytes:
               type: integer
@@ -4803,6 +5389,22 @@ components:
             sse_replay_buffer:
               type: integer
               example: 2048
+            max_collab_editors_per_note:
+              type: integer
+              minimum: 1
+              default: 32
+              example: 32
+            collab_flush_debounce_ms:
+              type: integer
+              minimum: 100
+              default: 1500
+              example: 1500
+            max_collab_update_bytes:
+              type: integer
+              format: int64
+              minimum: 1024
+              default: 1048576
+              example: 1048576
 
     ProtectedResourceMetadata:
       type: object
@@ -5708,6 +6310,10 @@ components:
             - "auth.permissions_changed"
             - "vault.reindexed"
             - "vault.resync_required"
+            - "collab.session_started"
+            - "collab.session_ended"
+            - "collab.presence_changed"
+            - "lock.changed"
             - "heartbeat"
         vault_id:
           type: string
@@ -7071,9 +7677,44 @@ components:
           type: number
           minimum: 0
 
+    VaultCollabSettings:
+      type: object
+      description: Per-vault collaborative editing, presence, and Excalidraw CRDT settings.
+      required:
+        - enabled
+        - max_editors_per_note
+        - flush_debounce_ms
+        - show_agent_presence
+        - excalidraw_crdt
+      properties:
+        enabled:
+          type: boolean
+          default: true
+          description: Enable real-time collaborative editing rooms for this vault.
+        max_editors_per_note:
+          type: integer
+          minimum: 2
+          maximum: 128
+          default: 32
+          description: Maximum concurrent write-capable editors allowed per note (clamped by server `limits.max_collab_editors_per_note`).
+        flush_debounce_ms:
+          type: integer
+          minimum: 250
+          maximum: 10000
+          default: 1500
+          description: Debounce delay in milliseconds before atomically materializing CRDT updates to disk.
+        show_agent_presence:
+          type: boolean
+          default: true
+          description: Broadcast ephemeral presence chips for AI/MCP/CLI agents (`client_kind` in `mcp`, `cli`, `http`).
+        excalidraw_crdt:
+          type: boolean
+          default: true
+          description: Enable element-level LWW-Map CRDT co-editing for `.excalidraw` and `.excalidraw.md` scenes; falls back to advisory locks when false.
+
     VaultSettingsDocument:
       type: object
-      required: [revision, always_update_links, note_aids, recovery_config, attachment_folder]
+      required: [revision, always_update_links, note_aids, recovery_config, attachment_folder, collab]
       properties:
         revision:
           type: string
@@ -7085,6 +7726,8 @@ components:
           $ref: "#/components/schemas/RecoveryConfig"
         attachment_folder:
           type: string
+        collab:
+          $ref: "#/components/schemas/VaultCollabSettings"
 
     PatchVaultSettingsRequest:
       type: object
@@ -7097,6 +7740,8 @@ components:
           $ref: "#/components/schemas/RecoveryConfig"
         attachment_folder:
           type: string
+        collab:
+          $ref: "#/components/schemas/VaultCollabSettings"
 
     ProfilePreferencesDocument:
       type: object
@@ -7342,3 +7987,466 @@ components:
               type: string
             data: {}
       additionalProperties: true
+
+    # --------------------------------------------------------------------------
+    # 16. Collaboration, Presence & Advisory Locks Schemas
+    # --------------------------------------------------------------------------
+    CollabClientKind:
+      type: string
+      enum: ["desktop", "android", "cli", "mcp", "http"]
+
+    CollabMode:
+      type: string
+      enum: ["read", "write"]
+
+    CollabDocKind:
+      type: string
+      enum: ["markdown", "excalidraw"]
+
+    ByteRangeEdit:
+      type: object
+      description: UTF-8 byte-range surgical replacement against `base_revision`.
+      required: [start_byte, end_byte, replacement]
+      properties:
+        start_byte:
+          type: integer
+          format: int64
+          minimum: 0
+        end_byte:
+          type: integer
+          format: int64
+          minimum: 0
+        replacement:
+          type: string
+
+    NotePatchRequest:
+      type: object
+      description: >-
+        Concurrent surgical note patch merged directly into any active CRDT
+        collaborative session (or applied atomically via 3-way merge when cold).
+        Provide either `edits` or `three_way_text`, not both.
+      required: [base_revision]
+      oneOf:
+        - required: [edits]
+        - required: [three_way_text]
+      properties:
+        base_revision:
+          type: string
+          description: Canonical note revision against which `edits` byte offsets or `three_way_text` were computed.
+        edits:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ByteRangeEdit"
+          description: Non-overlapping UTF-8 byte-range replacements relative to `base_revision`.
+        three_way_text:
+          type: string
+          description: Complete desired UTF-8 Markdown text to 3-way merge against `base_revision`.
+        mutation_id:
+          type: ["string", "null"]
+          description: Optional client-supplied idempotency / SSE correlation identifier.
+        origin_hint:
+          type: ["string", "null"]
+          description: Optional origin or agent label (e.g., `"mcp:claude"`, `"cli"`, `"Claude editing §2"`) surfaced in presence when `show_agent_presence` is enabled.
+        lock_id:
+          type: ["string", "null"]
+          description: Optional advisory lock lease ID if the note is currently locked (alternative to `X-Rustidian-Lock-Id` header).
+        strict:
+          type: boolean
+          default: false
+          description: If true, reject with `412 revision_mismatch` when `base_revision` predates CRDT compaction history or overlaps a concurrently edited span.
+
+    NotePatchResponse:
+      type: object
+      required: [path, revision, sha256, bytes, modified_at, merged_into_collab, applied_edits]
+      properties:
+        path:
+          type: string
+        revision:
+          type: string
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        bytes:
+          type: integer
+          format: int64
+        modified_at:
+          type: string
+          format: date-time
+        merged_into_collab:
+          type: boolean
+          description: True when the patch was injected into a live CRDT room; false when applied directly on disk.
+        applied_edits:
+          type: integer
+          minimum: 0
+          description: Number of surgical edits/hunks applied.
+
+    CollabParticipant:
+      type: object
+      required: [session_id, user_id, display_name, client_kind, mode, color_slot, joined_at]
+      properties:
+        session_id:
+          type: string
+        user_id:
+          type: string
+        display_name:
+          type: string
+        client_kind:
+          $ref: "#/components/schemas/CollabClientKind"
+        mode:
+          $ref: "#/components/schemas/CollabMode"
+        color_slot:
+          type: integer
+          minimum: 0
+          maximum: 7
+        activity_label:
+          type: ["string", "null"]
+        joined_at:
+          type: string
+          format: date-time
+
+    CollabSessionSummary:
+      type: object
+      required: [doc_id, path, doc_kind, compaction_epoch, revision, editors_count, observers_count, dirty_unflushed, participants, started_at]
+      properties:
+        doc_id:
+          type: string
+        path:
+          type: string
+        doc_kind:
+          $ref: "#/components/schemas/CollabDocKind"
+        compaction_epoch:
+          type: integer
+          format: int64
+          minimum: 1
+        revision:
+          type: string
+        editors_count:
+          type: integer
+          minimum: 0
+        observers_count:
+          type: integer
+          minimum: 0
+        dirty_unflushed:
+          type: boolean
+        participants:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollabParticipant"
+        started_at:
+          type: string
+          format: date-time
+        last_activity_at:
+          type: string
+          format: date-time
+
+    CollabSessionList:
+      type: object
+      required: [vault_id, sessions]
+      properties:
+        vault_id:
+          type: string
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollabSessionSummary"
+
+    NoteCollabStatus:
+      type: object
+      required: [path, active, doc_kind, revision, editors_count, observers_count, dirty_unflushed, participants]
+      properties:
+        path:
+          type: string
+        active:
+          type: boolean
+          description: True when an in-memory CRDT CollabRoom is currently active for this note.
+        doc_id:
+          type: ["string", "null"]
+        doc_kind:
+          $ref: "#/components/schemas/CollabDocKind"
+        compaction_epoch:
+          type: ["integer", "null"]
+          format: int64
+          minimum: 1
+        revision:
+          type: string
+        editors_count:
+          type: integer
+          minimum: 0
+        observers_count:
+          type: integer
+          minimum: 0
+        dirty_unflushed:
+          type: boolean
+        participants:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollabParticipant"
+        active_lock:
+          oneOf:
+            - $ref: "#/components/schemas/AdvisoryLock"
+            - type: "null"
+
+    CollabSyncRequest:
+      type: object
+      description: HTTP CRDT state-vector exchange and offline delta push payload.
+      required: [state_vector_b64]
+      properties:
+        state_vector_b64:
+          type: string
+          description: Base64-encoded CRDT state vector representing updates already held by the client (empty string for initial sync).
+        compaction_epoch:
+          type: ["integer", "null"]
+          format: int64
+          minimum: 1
+          description: Client's last known compaction epoch for full-snapshot fallback detection.
+        updates_b64:
+          type: array
+          items:
+            type: string
+          default: []
+          description: Optional base64-encoded CRDT delta frames to apply; submitting non-empty updates requires `notes:write` scope and vault `write` permission.
+        client_seq:
+          type: ["integer", "null"]
+          format: int64
+          minimum: 0
+          description: Optional client-side monotonic sequence number echoed back in `acked_client_seq` for WAL acknowledgement.
+        mutation_id:
+          type: ["string", "null"]
+          description: Optional idempotency / SSE correlation identifier.
+        flush:
+          type: boolean
+          default: false
+          description: If true (and caller has write permission), materialize the converged document to disk before responding.
+        lock_id:
+          type: ["string", "null"]
+          description: Optional advisory lock lease ID when pushing updates to a locked file.
+
+    CollabSyncResponse:
+      type: object
+      required: [doc_id, path, compaction_epoch, state_vector_b64, missing_update_b64, reset_required, revision, active_editors_count]
+      properties:
+        doc_id:
+          type: string
+        path:
+          type: string
+        compaction_epoch:
+          type: integer
+          format: int64
+          minimum: 1
+        state_vector_b64:
+          type: string
+          description: Server's current base64-encoded CRDT state vector after applying any submitted updates.
+        missing_update_b64:
+          type: string
+          description: Base64-encoded CRDT update delta missing from the client's submitted state vector (or full compacted snapshot when `reset_required == true`).
+        reset_required:
+          type: boolean
+          description: True if the client's `compaction_epoch` predates server compaction and the client must rebase offline edits via 3-way diff.
+        acked_client_seq:
+          type: ["integer", "null"]
+          format: int64
+        revision:
+          type: string
+        active_editors_count:
+          type: integer
+          minimum: 0
+
+    CollabFlushRequest:
+      type: object
+      properties:
+        capture_recovery:
+          type: boolean
+          default: false
+          description: If true, explicitly record a File Recovery snapshot after materializing the note to disk.
+
+    CollabFlushResponse:
+      type: object
+      required: [path, revision, sha256, bytes, flushed]
+      properties:
+        path:
+          type: string
+        revision:
+          type: string
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        bytes:
+          type: integer
+          format: int64
+        flushed:
+          type: boolean
+          description: True when dirty in-memory CRDT bytes were written to disk; false when disk was already up to date.
+        recovery_version_id:
+          type: ["integer", "null"]
+          format: int64
+          description: Recorded File Recovery snapshot version ID, if any.
+
+    PresenceEntry:
+      type: object
+      required: [session_id, user_id, display_name, client_kind, color_slot, updated_at, expires_at]
+      properties:
+        session_id:
+          type: string
+        user_id:
+          type: string
+        display_name:
+          type: string
+        client_kind:
+          $ref: "#/components/schemas/CollabClientKind"
+        color_slot:
+          type: integer
+          minimum: 0
+          maximum: 7
+        path:
+          type: ["string", "null"]
+        mode:
+          type: ["string", "null"]
+          description: Editor or viewer mode (`live`, `source`, `reading`, `drawing`, or custom).
+        activity_label:
+          type: ["string", "null"]
+          description: Short human-readable activity label (e.g., `"Claude editing §2"`).
+        section:
+          type: ["string", "null"]
+        updated_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    VaultPresenceResponse:
+      type: object
+      required: [vault_id, entries]
+      properties:
+        vault_id:
+          type: string
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/PresenceEntry"
+
+    SetPresenceRequest:
+      type: object
+      description: Ephemeral presence heartbeat for HTTP, CLI, or MCP clients.
+      properties:
+        path:
+          type: ["string", "null"]
+          description: Vault-relative path currently being read or edited (null to clear active path).
+        mode:
+          type: ["string", "null"]
+          enum: ["live", "source", "reading", "drawing", null]
+        client_kind:
+          $ref: "#/components/schemas/CollabClientKind"
+        activity_label:
+          type: ["string", "null"]
+          maxLength: 120
+        section:
+          type: ["string", "null"]
+          maxLength: 120
+        ttl_seconds:
+          type: integer
+          minimum: 5
+          maximum: 120
+          default: 30
+
+    AdvisoryLock:
+      type: object
+      required: [lock_id, vault_id, path, owner_user_id, owner_display_name, client_kind, acquired_at, expires_at]
+      properties:
+        lock_id:
+          type: string
+        vault_id:
+          type: string
+        path:
+          type: string
+        owner_user_id:
+          type: string
+        owner_display_name:
+          type: string
+        client_kind:
+          $ref: "#/components/schemas/CollabClientKind"
+        reason:
+          type: ["string", "null"]
+          maxLength: 256
+        acquired_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    LockListResponse:
+      type: object
+      required: [vault_id, locks]
+      properties:
+        vault_id:
+          type: string
+        locks:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdvisoryLock"
+
+    AcquireLockRequest:
+      type: object
+      properties:
+        ttl_seconds:
+          type: integer
+          minimum: 15
+          maximum: 600
+          default: 120
+          description: Lease duration in seconds before automatic server reaping.
+        reason:
+          type: ["string", "null"]
+          maxLength: 256
+          description: Optional human-readable reason shown in collaborator lock banners.
+        lock_id:
+          type: ["string", "null"]
+          description: Existing `lock_id` owned by the caller to renew its lease TTL.
+        force:
+          type: boolean
+          default: false
+          description: If true, break an existing lock held by another user (requires vault `admin` or server `owner`/`admin`; audited as `lock.force_released`).
+
+    AdminCollabSessionItem:
+      type: object
+      required: [session_id, vault_id, user_id, display_name, client_kind, effective_permission, open_paths, connected_at, last_activity_at]
+      properties:
+        session_id:
+          type: string
+        vault_id:
+          type: string
+        user_id:
+          type: string
+        display_name:
+          type: string
+        client_kind:
+          $ref: "#/components/schemas/CollabClientKind"
+        effective_permission:
+          $ref: "#/components/schemas/VaultPermission"
+        open_paths:
+          type: array
+          items:
+            type: string
+          description: Vault-relative paths currently subscribed on this WebSocket session.
+        connected_at:
+          type: string
+          format: date-time
+        last_activity_at:
+          type: string
+          format: date-time
+        ip_address:
+          type: ["string", "null"]
+        user_agent:
+          type: ["string", "null"]
+
+    AdminCollabSessionList:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminCollabSessionItem"
+        next_cursor:
+          type: ["string", "null"]
