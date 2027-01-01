@@ -1,0 +1,52 @@
+[package]
+name = "rustidian-client"
+version = "0.1.17"
+edition = "2024"
+rust-version = "1.95"
+description = "Backend-blind client traits, LocalClient, RemoteClient, CollabClient, credential store, and server registry for Rustidian"
+repository = "https://github.com/MasihMoafi/rustidian"
+license = "MIT"
+
+[features]
+default = ["local", "remote"]
+local = []
+remote = [
+    "dep:reqwest",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
+    "dep:http",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+]
+
+[dependencies]
+rustidian-protocol = { path = "../rustidian-protocol" }
+rustidian-core = { path = "../rustidian-core" }
+async-channel = "2"
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+fastrand = "2"
+notify = "9"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+url = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+# Remote transport (rustls-only, zero OpenSSL dependency for Linux/macOS/Android portability)
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
+http = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "http2"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"], optional = true }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
