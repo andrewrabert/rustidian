@@ -2,7 +2,7 @@
 
 **Status:** Draft (Implementation-Ready egui UI Specification)  
 **Edition:** Rust 2024 (`rust-version = "1.95"`)  
-**Companion Specs:** [Spec Index](./README.md) · [Client–Server Architecture](./CLIENT_SERVER_ARCHITECTURE.md) · [Auth & MCP](./api/AUTH_AND_MCP.md) · [OpenAPI 3.1](./api/openapi.yaml) · [CLI Surface](./CLI_SURFACE.md) · [Surface Parity](./SURFACE_PARITY.md)
+**Companion Specs:** [Spec Index](./README.md) · [Client–Server Architecture](./CLIENT_SERVER_ARCHITECTURE.md) · [Multiuser Editing](./MULTIUSER_EDITING.md) · [Auth & MCP](./api/AUTH_AND_MCP.md) · [OpenAPI 3.1](./api/openapi.yaml) · [CLI Surface](./CLI_SURFACE.md) · [Surface Parity](./SURFACE_PARITY.md)
 
 ---
 
@@ -12,16 +12,19 @@
 
 All everyday notebook UI modules—editor (`src/editor_ui.rs`), live/reading preview (`src/preview.rs`), file explorer (`src/file_tree.rs`), Quick Open & search (`src/app.rs`), graph (`src/graph_ui.rs`), properties (`src/properties_ui.rs`), tables (`src/table_ui.rs`), file recovery (`src/recovery_ui.rs`), workspaces (`src/workspace_ui.rs`), embeds (`src/note_embed_ui.rs`), page preview (`src/page_preview.rs`), and move/rename dialogs (`src/file_move_ui.rs`)—MUST remain **100% blind** to whether the active vault is local or remote.
 
-- Every workspace view operates solely on `&VaultSnapshot`, `VaultIdentity`, `VaultCapabilities`, `AssetProvider`, and `ClientBridge`.
-- Read-only enforcement (e.g., `viewer` role or `read` vault grant) flows from `identity.capabilities.can_write == false`, never from checking server URLs or roles inside editor views.
+- Every workspace view operates solely on `&VaultSnapshot`, `VaultIdentity`, `VaultCapabilities`, `AssetProvider`, `ClientBridge`, and (when `VaultCapabilities::realtime_collab == true`) `CollabDocHandle`.
+- Read-only enforcement (e.g., `viewer` role or `read` vault grant) flows from `identity.capabilities.can_write == false` (or `CollabDocHandle::mode() == CollabMode::Read`), never from checking server URLs or roles inside editor views.
+- **Specification Ownership Boundary With [Multiuser Editing](./MULTIUSER_EDITING.md)**:
+  - **`MULTIUSER_EDITING.md` §8** owns all **in-editor collaborative chrome**—the collaborator avatar stack, palette-harmonized remote cursors & selections, Follow Mode, live sync status chip, offline WAL indicator/banner, and binary advisory lock banner—all kept strictly server-blind behind `CollabDocHandle` and `VaultCapabilities`.
+  - **`USER_MANAGEMENT_UI.md` (this spec)** owns **Vault Collaboration Settings** (`PATCH /v1/vaults/{vault_id}/settings`), **Live Vault Presence badges in the Server & Vault Switcher**, **Admin Active Collaborative Sessions monitoring & forced disconnect** (`Page::Users` Tab 5), and **mid-session permission downgrade/revocation UX**.
 - All server connection, authentication, self-service account, and multi-user administration UI is strictly isolated into **three dedicated surfaces** plus one non-blocking workspace health banner:
 
 | Surface | Module | Entry Points | Visibility Condition |
 | :--- | :--- | :--- | :--- |
-| **1. Server & Vault Switcher** | `src/vault_manager.rs` *(evolved)* | Vault switcher button, `Server: Manage servers & vaults`, `Open another vault`, `Create new vault` | Always available (local vaults + optional remote server profiles). |
+| **1. Server & Vault Switcher** | `src/vault_manager.rs` *(evolved)* | Vault switcher button, `Server: Manage servers & vaults`, `Open another vault`, `Create new vault` | Always available (local vaults + optional remote server profiles, live vault active-editor badges, and vault collaboration settings). |
 | **2. Settings → Account & Server** | `src/settings_ui.rs` (`Page::Account`) + `src/account_ui.rs` | Settings sidebar (`Account & Server`), `Account: Open account & server settings`, clicking connection status pill | Visible when connected to a **Remote Server** or **Local Daemon**; also shown in **Local Embedded** mode as a compact server card offering "Connect to a remote server…" so users can discover remote workflows without cluttering local use. |
-| **3. Settings → Users & Access** | `src/settings_ui.rs` (`Page::Users`) + `src/admin_ui.rs` | Settings sidebar (`Users & Access`), `Admin: Manage users & access` | **Strictly hidden** unless ALL hold: (1) `capabilities.auth_mode != AuthMode::None`, (2) `ServerClient::admin().is_some()`, and (3) caller `ServerRole` is `owner` or `admin` (with at least one of `admin:users` or `admin:server` scopes). |
-| **4. Reconnect / Auth Health Banner** | `src/app.rs` (workspace strip) | Automatic on remote SSE drop, `401` refresh failure, or offline pending writes | Hidden in Local Embedded mode and when remote connection is healthy. |
+| **3. Settings → Users & Access** | `src/settings_ui.rs` (`Page::Users`) + `src/admin_ui.rs` | Settings sidebar (`Users & Access`), `Admin: Manage users & access`, `Admin: View active collaborative sessions` | **Strictly hidden** unless ALL hold: (1) `capabilities.auth_mode != AuthMode::None`, (2) `ServerClient::admin().is_some()`, and (3) caller `ServerRole` is `owner` or `admin` (with at least one of `admin:users` or `admin:server` scopes). |
+| **4. Reconnect / Auth & Permission Health Banner** | `src/app.rs` (workspace strip) | Automatic on remote SSE/WS drop, offline WAL pending edits, `401` refresh failure, or mid-session `permission_changed` / `permission_revoked` frame | Hidden in Local Embedded mode and when remote connection and permissions are healthy. |
 
 > **Zero-Overhead Local Default**: When a user only opens local folders in Mode 1 (Local Embedded, `auth_mode == "none"`), zero login prompts, zero account badges, zero network sockets, and zero admin tabs appear anywhere in the chrome.
 
@@ -86,8 +89,8 @@ Every new modal, card, drawer, badge, table, and button MUST comply with Rustidi
 | | (v) Home Server  https://notes.example.com    [● Connected] [...] | |
 | |     Signed in as alice (owner) · OAuth 2.1                       | |
 | |   +------------------------------------------------------------+ | |
-| |   |  Work Vault                   write · 142 notes       [...] | | |
-| |   |  Shared Handbook              read  ·  38 notes       [...] | | |
+| |   |  Work Vault        [● 2 editing] · write · 142 notes  [...] | | |
+| |   |  Shared Handbook                   read  ·  38 notes  [...] | | |
 | |   |  [ + Create remote vault… ]                                | | |
 | |   +------------------------------------------------------------+ | |
 | |                                                                  | |
@@ -126,10 +129,10 @@ Every new modal, card, drawer, badge, table, and button MUST comply with Rustidi
      | `Auth required` | Warning badge | `401` received and refresh token expired/revoked (or PAT revoked). Shows inline `Sign in` button. |
      | `Offline` | Error/muted badge | Unreachable host, DNS/TLS error, or daemon socket not running. Shows inline `Retry` button + hover tooltip with concise diagnostic. |
    - **Remote Vault Rows**:
-     - Show vault name, effective `VaultPermission` pill (`admin`, `write`, `read`), note count (`note_count`), and `Current` highlight if active.
+     - Show vault name, optional **live active-editor count badge** (e.g., `2 editing` subtle accent pill, probe `server-vault-editors:<server_id>/<vault_id>`) when `ServerFeatures.realtime_collab == true` and active editors `> 0`, effective `VaultPermission` pill (`admin`, `write`, `read`), note count (`note_count`), and `Current` highlight if active. Active-editor counts update non-blockingly via background poll (`GET /v1/vaults/{vault_id}/collab/sessions`) while the switcher is open or live SSE events (`collab.session_started` / `collab.session_ended` on connected vaults); zero editors or `realtime_collab == false` hides the badge completely.
      - Per-vault overflow menu (`[...]`):
        - `Set as default vault` / `Clear default vault` (stores `(ServerId, VaultId)` target).
-       - `Rename / Edit vault…` — visible only when caller has `VaultPermission::Admin` (or `owner`/`admin` role) AND `vaults:write` scope (`PATCH /v1/vaults/{vault_id}`).
+       - `Rename / Edit vault & collaboration settings…` — visible only when caller has `VaultPermission::Admin` (or `owner`/`admin` role) AND `vaults:write` scope (`PATCH /v1/vaults/{vault_id}` and, when `ServerFeatures.realtime_collab == true`, `PATCH /v1/vaults/{vault_id}/settings`).
        - `Remove vault from server…` — visible only when caller has `owner`/`admin` role, `VaultPermission::Admin`, AND `vaults:write` scope (`DELETE /v1/vaults/{vault_id}`).
    - **"+ Create remote vault…"** row inside a connected server section:
      - Visible only when `auth_mode == "none"` OR (`role` in `{owner, admin}` AND token has `vaults:write` scope).
@@ -240,39 +243,61 @@ Implements the exact OAuth 2.1 Authorization Code + mandatory PKCE (`S256`) + RF
   - Tokens (`access_token`, `refresh_token`, `rstd_pat_...`) are **NEVER** written into vault directories, `.obsidian/`, `session.json`, `vaults.json`, crash logs, `ui_probe` dumps, or `stderr`.
   - Secret strings are zeroized on drop and redacted (`rstd_pat_****`) in all debug formatting.
 
-### 2.5 Re-Authentication & Connection Health Banner
+### 2.5 Re-Authentication, Offline WAL & Mid-Session Revocation Banner
 
-When working inside a remote vault, network drops or token expirations MUST NEVER interrupt typing, pop a blocking modal over the editor, or discard unsaved buffers.
+When working inside a remote vault, network drops, token expirations, or mid-session permission changes MUST NEVER interrupt typing, pop a blocking modal over the editor, or discard unsaved buffers / local unacknowledged WAL edits.
 
 ```text
 +----------------------------------------------------------------------+
-| [!] Reconnecting to Home Server… (2 unsaved changes queued locally)  |
-|                                         [ Retry now ] [ Switch… ]    |
+| [!] Offline — 3 pending edits; edits merge automatically on          |
+|     reconnect.                          [ Retry now ] [ Switch… ]    |
 +----------------------------------------------------------------------+
 ```
 
 ```text
 +----------------------------------------------------------------------+
 | [!] Session expired for Home Server — sign in again to resume sync.  |
-|     Your unsaved edits are kept safely in memory.                    |
+|     Your unsaved edits are kept safely locally.                      |
 |                                          [ Sign in… ] [ Dismiss ]    |
++----------------------------------------------------------------------+
+```
+
+```text
++----------------------------------------------------------------------+
+| [!] Your access to Work Vault changed to read-only (2 unacked local  |
+|     edits preserved in your draft).   [ Copy draft ] [ Dismiss ]     |
 +----------------------------------------------------------------------+
 ```
 
 - **Placement**: Non-blocking slim banner (`height = theme::space::CONTROL`) docked directly above the editor/workspace pane (or above the status bar on narrow/Android viewports), styled with `ui.visuals().faint_bg_color` + `1 px` bottom border and `warn_fg_color` icon.
 - **Trigger Conditions**:
-  1. **SSE disconnected / retrying**: Shows `Reconnecting to <server>…` + count of `OfflinePending` dirty tabs if > 0 + `[ Retry now ]`. Disappears automatically once SSE reconnects and catch-up completes.
-  2. **`401 Unauthorized` after refresh attempt fails** (e.g., refresh token revoked, reuse detected, or PAT revoked): Transitions server status to `Auth required`, pauses background saves (preserving each tab's `expected_revision` and dirty buffer in memory), and shows `[ Sign in… ]`. Completing sign-in automatically replays queued saves with their original `If-Match` headers (triggering normal conflict resolution only if the note changed remotely in the meantime).
-  3. **Read-only vault notice** (quiet indicator in status bar, not a warning banner): When `capabilities.can_write == false`, displays a subtle `Read-only` chip in the status bar with tooltip explaining the user's `VaultPermission::Read` / `ServerRole::Viewer` access.
+  1. **Disconnected / Offline WAL buffering**:
+     - **Collaborative vaults (`VaultCapabilities.realtime_collab == true`)**: Aligned with [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §6.2 & §8.3, `CollabDocHandle` continues accepting edits uninterrupted into the local CRDT replica and permission-restricted local WAL (`$XDG_STATE_HOME/rustidian/collab-wal/`, `0600`). The banner displays *"Offline — N pending edits; edits merge automatically on reconnect"* + `[ Retry now ]` (or *"Reconnecting to `<server>`…"* when zero pending edits). On reconnect, CRDT state-vector sync (or `imara-diff` compaction-epoch rebase if `reset_required == true`) merges offline edits automatically and clears the banner once `doc_ack` confirms materialization.
+     - **Non-collaborative CAS vaults (`realtime_collab == false`)**: Shows `Reconnecting to <server>…` + count of `OfflinePending` dirty tabs if `> 0` + `[ Retry now ]`. Disappears automatically once SSE reconnects and catch-up completes.
+  2. **`401 Unauthorized` after refresh attempt fails** (e.g., refresh token revoked, reuse detected, or PAT revoked): Transitions server status to `Auth required`, pauses background saves / WS sync (preserving each tab's local WAL or `expected_revision` and dirty buffer safely without loss), and shows `[ Sign in… ]`. Completing sign-in automatically reconnects `CollabDocHandle` / replays queued saves with their original `If-Match` headers.
+  3. **Immediate mid-session permission downgrade or revocation** (when a `permission_changed` or `permission_revoked` WebSocket frame arrives per [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §4.2 & §9.1):
+     - **`permission_changed` (e.g., `write -> read`)**: Immediately switches affected open collaborative tabs cleanly to read-only mode (`CollabMode::Read`) without closing the editor or losing local unacknowledged WAL edits, displaying a calm non-blocking notice (`workspace-permission-banner`) with `[ Copy draft ]` (if unacked local edits exist) and `[ Dismiss ]`.
+     - **`permission_revoked` (`user_suspended`, `grant_removed`, `session_revoked`, `oauth_client_revoked`, `token_expired`, `admin_disconnected`)**: Cleanly detaches the closed collaborative room while keeping the open buffer and any local unacknowledged draft intact in read-only view, showing the reason in `workspace-permission-banner` with `[ Sign in… ]` (for auth/session revocation or expiry) or `[ Copy draft ]` / `[ Switch vault… ]` (for suspension, grant removal, or admin disconnect).
+  4. **Read-only vault notice** (quiet indicator in status bar, not a warning banner): When `capabilities.can_write == false`, displays a subtle `Read-only` chip in the status bar with tooltip explaining the user's `VaultPermission::Read` / `ServerRole::Viewer` access.
 
-### 2.6 Create / Edit / Delete Remote Vault Flows
+### 2.6 Create / Edit / Delete Remote Vault & Vault Collaboration Settings Flows
 
 1. **Create Remote Vault (`POST /v1/vaults`)**:
    - Fields: `Name` (required, 1..=128 chars), optional `Vault ID` (slug `^[A-Za-z0-9._-]+$`, auto-derived from name if empty), optional `Subdirectory` (`subdir`, relative beneath server's configured vaults root), `Default access for members` dropdown (`None`, `Read`, `Write`, `Admin`; defaults to `None`).
    - Submitting calls `POST /v1/vaults` (`create_if_missing: true`). On `201 Created`, appends the vault to the server list and optionally opens it immediately.
-2. **Edit Remote Vault (`PATCH /v1/vaults/{vault_id}`)**:
-   - Pre-populates `name`, `pinned`, and `default_permission` from `GET /v1/vaults/{vault_id}` (retaining its `ETag`).
-   - Sends `PATCH /v1/vaults/{vault_id}` with `If-Match: "<etag>"`. On `412 Precondition Failed`, reloads latest `VaultDetail` and shows an inline conflict hint.
+2. **Edit Remote Vault & Vault Collaboration Settings (`PATCH /v1/vaults/{vault_id}` & `PATCH /v1/vaults/{vault_id}/settings`)**:
+   - **Vault Metadata (`PATCH /v1/vaults/{vault_id}`)**: Pre-populates `name`, `pinned`, and `default_permission` from `GET /v1/vaults/{vault_id}` (retaining its `ETag`), saving with `If-Match: "<etag>"`. On `412 Precondition Failed`, reloads latest `VaultDetail` and shows an inline conflict hint.
+   - **Collaboration Settings Section (`PATCH /v1/vaults/{vault_id}/settings`)**:
+     - Rendered inside the vault edit/settings modal (and mirrored in Settings → Vault for the active vault) **only when** `ServerFeatures.realtime_collab == true` AND caller has vault `admin` (`VaultPermission::Admin` or `owner`/`admin` role) with `vaults:write` scope (or `auth_mode == "none"` on Local Daemon).
+     - Fetches `GET /v1/vaults/{vault_id}/settings` (`VaultBackend::vault_settings`) and persists changes via `PATCH /v1/vaults/{vault_id}/settings` (`VaultBackend::patch_vault_settings`) under the `collab` object:
+       | Control | Setting Key | Constraints & Behavior |
+       | :--- | :--- | :--- |
+       | `Enable real-time collaborative editing` | `collab.enabled` | Boolean switch (`settings-collab-enabled`). Disabling flushes active rooms and sends `doc_closed(reason="collab_disabled")` to connected peers. |
+       | `Max concurrent editors per note` | `collab.max_editors_per_note` | Numeric input (`settings-collab-max-editors`), range `2..=128`, clamped to server `limits.max_collab_editors_per_note` (default `32`). Disabled while `collab.enabled == false`. |
+       | `Disk flush debounce (ms)` | `collab.flush_debounce_ms` | Numeric input (`settings-collab-flush-ms`), range `250..=10000` (default `1500` ms). Disabled while `collab.enabled == false`. |
+       | `Show AI / MCP agent presence` | `collab.show_agent_presence` | Boolean switch (`settings-collab-agent-presence`, default `true`). Controls whether MCP/CLI/HTTP agent presence chips appear in collaborator stacks. |
+       | `Collaborative Excalidraw drawings` | `collab.excalidraw_crdt` | Boolean switch (`settings-collab-excalidraw`, default `true`). When off, Drawboard falls back to renewable advisory locks. |
+     - Saving updates disables the Save button with a `14 px` spinner until `200 OK` (no optimistic mutation) and records `vault.settings.collab_updated` in the server audit log.
 3. **Remove / Delete Remote Vault (`DELETE /v1/vaults/{vault_id}`)**:
    - Defaults safely to **unregister only** (`delete_files=false`): *"Remove `<vault>` from the server catalog? Markdown files on the server disk will NOT be deleted."*
    - Optional unchecked danger toggle (`Also permanently delete Markdown files on server disk`, sets `delete_files=true`) requires typing the exact vault name to enable the destructive button (`theme::Kind::Destructive`). If server policy forbids `delete_files=true`, `403 forbidden` is displayed inline without closing the modal.
@@ -400,8 +425,9 @@ Added to `settings_ui::Page` as `Page::Users` (navigation label: `"Users & Acces
 | Condition | UI Enforcement | Server Backing Check |
 | :--- | :--- | :--- |
 | `auth_mode == "none"` OR `ServerClient::admin().is_none()` OR `role` not in `{owner, admin}` | `Page::Users` omitted from `Page::ALL` navigation, search results, and Command Palette. | `/v1/admin/*` returns `501 Not Implemented` (`auth_disabled`) or `403` (`forbidden`). |
-| Caller has `admin:users` but NOT `admin:server` | Tabs `Users` & `Invitations` enabled; tabs `OAuth Clients` & `Audit Log` hidden (or shown disabled with scope tooltip). | `/v1/admin/oauth-clients` & `/v1/admin/audit-log` require `admin:server`. |
-| Caller has `admin:server` but NOT `admin:users` | Tabs `OAuth Clients` & `Audit Log` enabled; tabs `Users` & `Invitations` hidden. | `/v1/admin/users*` & `/v1/admin/invites*` require `admin:users`. |
+| Caller has `admin:users` but NOT `admin:server` | Tabs `Users` & `Invitations` enabled; tabs `OAuth Clients`, `Audit Log`, & `Active Collab` hidden (or shown disabled with scope tooltip). | `/v1/admin/oauth-clients`, `/v1/admin/audit-log`, & `/v1/admin/collab/sessions` require `admin:server`. |
+| Caller has `admin:server` but NOT `admin:users` | Tabs `OAuth Clients`, `Audit Log`, & `Active Collab` (if `realtime_collab == true`) enabled; tabs `Users` & `Invitations` hidden. | `/v1/admin/users*` & `/v1/admin/invites*` require `admin:users`. |
+| `ServerFeatures.realtime_collab == false` | Tab 5 (`Active Collab`) is strictly hidden (and `Admin: View active collaborative sessions` is unavailable). | `/v1/admin/collab/sessions` returns `501 Not Implemented` (`capability_unsupported`). |
 | Caller role is `admin` (not `owner`) | In Create User / Edit User / Create Invite: `owner` role option is **disabled** (tooltip: *"Only server owners can assign the Owner role"*). On existing `owner` rows: role picker, Suspend, Reset Password, Force Sign-Out, and Delete are **disabled**. | `PATCH`/`DELETE` returns `403 forbidden`. |
 | Target user is the **last active `owner`** | Role dropdown (demotion), Suspend toggle, and Delete button are **disabled** with explicit tooltip: *"At least one active owner must remain on the server."* | Server enforces atomically and returns `409 conflict`. |
 | `auth_mode == "oauth2-external"` | Password field in Create User and `Reset Password` action in User Detail are **hidden**; `External subject (sub)` field is shown instead. | `POST .../reset-password` returns `501 Not Implemented` (`capability_unsupported`). |
@@ -412,7 +438,7 @@ Added to `settings_ui::Page` as `Page::Users` (navigation label: `"Users & Acces
 +----------------------------------------------------------------------+
 | Users & Access                                                  [ X ]|
 +----------------------------------------------------------------------+
-| [ Users ]  [ Invitations ]  [ OAuth Clients ]  [ Audit Log ]         |
+| [ Users ] [ Invitations ] [ OAuth Clients ] [ Audit Log ] [ Active Collab ] |
 +----------------------------------------------------------------------+
 | [ Search name, username, email… ] [Role: All v] [Status: Active v]   |
 |                                                  [ + Create user… ]  |
@@ -487,13 +513,15 @@ Added to `settings_ui::Page` as `Page::Users` (navigation label: `"Users & Acces
 
    - **Edit Profile & Role (`PATCH /v1/admin/users/{user_id}`)**: Updates `display_name`, `email`, and/or `role`.
    - **Suspend / Reactivate (`PATCH /v1/admin/users/{user_id}` `{ disabled: bool }`)**:
-     - Suspending asks for confirmation (*"Suspend `@bob`? They will be unable to sign in or use existing tokens until reactivated."*).
+     - Suspending asks for confirmation (*"Suspend `@bob`? They will be unable to sign in or use existing tokens, and any active collaborative WebSocket sessions will be terminated immediately."*).
+     - On server confirmation, active collaborative WebSocket sessions for this user are flushed and **immediately terminated** via `permission_revoked(reason="user_suspended")`.
      - Disabled when target is the last active `owner` or caller is `admin` viewing an `owner`.
    - **Per-Vault Access Grants (`GET /v1/admin/users/{user_id}/vault-grants`, `PUT .../vault-grants/{vault_id}`, `DELETE .../vault-grants/{vault_id}`)**:
      - Lists every vault known to the server (`GET /v1/vaults`) paired with the user's explicit `VaultGrant` (if any) and the vault's `default_permission`.
      - Per-vault ComboBox options:
        - `Default (<effective_default>)` → calls `DELETE /v1/admin/users/{user_id}/vault-grants/{vault_id}` (removes explicit override so permission reverts to role/vault default).
        - `None` / `Read` / `Write` / `Admin` → calls `PUT /v1/admin/users/{user_id}/vault-grants/{vault_id}` with `{"permission": "..."}`.
+     - **Immediate Mid-Session Collab Enforcement**: Downgrading a user's effective permission from `write`/`admin` to `read` immediately sends `permission_changed` on their open collaborative WebSocket sessions for that vault (switching open tabs to read-only without dropping observation); removing access (`none`) immediately flushes dirty state, sends `permission_revoked(reason="grant_removed")`, and closes those collaborative WebSocket sessions.
      - **Role × Grant Interaction Hint** (displayed clearly above the matrix):
        - **`owner`**: Always has `admin` on all vaults and cannot be locked out (grant dropdowns disabled with note *"Owners always have Admin access on every vault"*).
        - **`admin`**: Defaults to `admin` on all vaults unless explicitly overridden.
@@ -503,9 +531,9 @@ Added to `settings_ui::Page` as `Page::Users` (navigation label: `"Users & Acces
      - Confirmation modal with optional custom password (or leave blank to server-generate) and `revoke_sessions: true` (checked by default).
      - On `200 OK` (`AdminResetPasswordResponse`): if `temporary_password` is returned, opens a **show-once copy modal** displaying the temporary password and `sessions_revoked` count.
    - **Force Sign-Out All Sessions (`DELETE /v1/admin/users/{user_id}/sessions?include_oauth_tokens=...`)**:
-     - Confirmation modal with optional `Also revoke OAuth access & refresh tokens` toggle (`include_oauth_tokens`, default `true`) → revokes all browser sessions (and OAuth refresh/access token families when enabled) (`204 No Content`), updates status notice.
+     - Confirmation modal with optional `Also revoke OAuth access & refresh tokens` toggle (`include_oauth_tokens`, default `true`) → revokes all browser sessions (and OAuth refresh/access token families when enabled) (`204 No Content`), **immediately terminating** the user's active collaborative WebSocket sessions via `permission_revoked(reason="session_revoked")`, and updates status notice.
    - **Delete User (`DELETE /v1/admin/users/{user_id}`)**:
-     - Opens a destructive confirmation modal requiring the admin to **type the exact `username`** before the `Delete user` (`theme::Kind::Destructive`) button enables.
+     - Opens a destructive confirmation modal requiring the admin to **type the exact `username`** before the `Delete user` (`theme::Kind::Destructive`) button enables. Explicitly warns that all tokens and active collaborative WebSocket sessions for this user are **immediately terminated** (`permission_revoked(reason="user_suspended")`).
      - Disabled with tooltip on the last active `owner` (and when an `admin` views an `owner`). Also handles server `409 Conflict` gracefully in case of a concurrent owner demotion.
 
 ### 4.4 Tab 2 — Invitations (`/v1/admin/invites`)
@@ -531,7 +559,7 @@ Added to `settings_ui::Page` as `Page::Users` (navigation label: `"Users & Acces
   - `token_endpoint_auth_method` (e.g., `none (PKCE)`), expandable/tooltipped list of `redirect_uris`.
   - `created_at` and `last_used_at` (plus active user count if provided by server extension).
 - **`Revoke Client` (`DELETE /v1/admin/oauth-clients/{client_id}`)**:
-  - Destructive confirmation modal with explicit warning: *"Revoke `<client_name>`? All access tokens and refresh tokens issued to ALL users for this client will be invalidated immediately."*
+  - Destructive confirmation modal with explicit warning: *"Revoke `<client_name>`? All access tokens, refresh tokens, and active collaborative WebSocket sessions issued to ALL users for this client will be invalidated immediately."*
   - On `204 No Content`: removes client from list and reports status.
 
 ### 4.6 Tab 4 — Audit Log (`/v1/admin/audit-log`)
@@ -539,14 +567,53 @@ Added to `settings_ui::Page` as `Page::Users` (navigation label: `"Users & Acces
 - Requires `admin:server` scope. Read-only immutable security & mutation trail.
 - **Filter Toolbar**:
   - `Actor` (`actor_id` text filter).
-  - `Action` (ComboBox/editable prefix filter: `All`, `oauth.*`, `admin.*`, `user.*`, `pat.*`, `vault.*`, `note.*`, or custom prefix).
+  - `Action` (ComboBox/editable prefix filter: `All`, `oauth.*`, `admin.*`, `user.*`, `pat.*`, `vault.*`, `note.*`, `collab.*`, `lock.*`, or custom prefix).
   - `Vault` (ComboBox: `All vaults` or specific `vault_id`).
   - `Date range` (`Last 24 hours`, `Last 7 days`, `Last 30 days`, `All time`, or custom ISO `since` / `until`).
   - `[ Refresh ]` button.
 - **Cursor-Paginated Table**:
-  - Columns: `Time` (local formatted timestamp + exact UTC ISO on hover), `Actor` (`actor_id` + `actor_kind` badge: `user`, `oauth_client`, `pat`, `system`, `anonymous`), `Action` (monospace, e.g., `admin.user.create`, `oauth.refresh_reuse_detected`, `admin.grant.update`), `Target` (`vault_id` / `resource`), `Outcome` (`success` / `denied` / `error` badge), `IP` (`ip_address`).
+  - Columns: `Time` (local formatted timestamp + exact UTC ISO on hover), `Actor` (`actor_id` + `actor_kind` badge: `user`, `oauth_client`, `pat`, `system`, `anonymous`), `Action` (monospace, e.g., `admin.user.create`, `oauth.refresh_reuse_detected`, `admin.grant.update`, `collab.session.disconnected` / `admin.collab.disconnect`, `lock.force_released`, `collab.permission.downgraded`, `collab.permission.revoked`, `collab.session.rejected`, `vault.settings.collab_updated`), `Target` (`vault_id` / `resource`), `Outcome` (`success` / `denied` / `error` badge), `IP` (`ip_address`).
   - Clicking a row expands an inline read-only details drawer showing pretty-printed `details` JSON and `id` (with `[ Copy JSON ]`).
   - `[ Load more… ]` appends the next cursor page (`limit=50`).
+
+### 4.7 Tab 5 — Active Collab Sessions (`/v1/admin/collab/sessions`)
+
+- Strictly gated on **`admin:server` scope** AND **`ServerFeatures.realtime_collab == true`** (hidden otherwise).
+- Backed by `GET /v1/admin/collab/sessions` (`adminListCollabSessions`) and `DELETE /v1/admin/collab/sessions/{session_id}` (`adminDisconnectCollabSession`).
+
+```text
++----------------------------------------------------------------------+
+| [ Vault: All vaults v ] [ User: Filter by user… ]       [ Refresh ]  |
++----------------------------------------------------------------------+
+| Session / User          Vault     Open Notes      Client  Mode  Act  |
+| -------------------------------------------------------------------- |
+| Bob Chen (@bob) [write] demo      Projects/Road…  gui     editing    |
+| cs_01J8Z9… · Connected 14m ago · Active 8s ago         [ Disconnect ]|
+| -------------------------------------------------------------------- |
+| Claude MCP     [write]  demo      Notes/API.md    mcp     editing    |
+| cs_01J8ZA… · Connected 2m ago · Active 2s ago          [ Disconnect ]|
+| -------------------------------------------------------------------- |
+| Showing 2 active sessions                          [ Load more… ]    |
++----------------------------------------------------------------------+
+```
+
+- **Filter Toolbar & Pagination**:
+  - `Vault` ComboBox (`admin-collab-filter-vault`, maps to `vault_id` query param): `All vaults` or any server vault.
+  - `User` filter (`admin-collab-filter-user`, maps to `user_id` query param, debounced 250 ms or selectable from directory).
+  - `[ Refresh ]` button and cursor pagination (`[ Load more… ]` when `next_cursor.is_some()`, `limit=50`).
+- **Session Row Columns / Fields**:
+  - **`session_id`**: Abbreviated monospace ID (full `session_id` on hover / copyable tooltip).
+  - **User**: `display_name`, username/`user_id`, and role / `effective_permission` pill (`admin`, `write`, `read`).
+  - **`vault_id`**: Target vault name / ID.
+  - **Open note `path`(s)**: Primary open `VaultPath` (with `+N more` tooltip/expandable list when multiplexed across multiple `open_paths`).
+  - **`client_kind`**: Badge showing `gui` (`desktop` / `android`), `cli`, `mcp`, or `http`.
+  - **`mode`**: Live activity/subscription mode badge (`reading`, `editing`, `drawing`).
+  - **Timestamps**: Relative `connected_at` (connected-since) and `last_activity_at` (exact UTC ISO on hover).
+  - **One-Click `[ Disconnect ]` Action (`admin-collab-disconnect:<session_id>`)**:
+    - Styled with `theme::Kind::Destructive`; opens a confirmation modal (*"Disconnect `<display_name>`'s session (`<session_id>`) on `<vault_id>`? Pending edits will be flushed to disk and the peer will be disconnected immediately."* with confirm button `admin-collab-disconnect-confirm`).
+    - Calls `DELETE /v1/admin/collab/sessions/{session_id}` (disabled with `14 px` spinner while in flight; never optimistic).
+    - Server immediately flushes dirty CRDT state, emits `permission_revoked(reason="admin_disconnected")` to the peer, closes the WebSocket, logs the disconnect in `/v1/admin/audit-log`, and returns `204 No Content`, removing the row cleanly.
+- **Narrow / Android Viewport**: Collapses table columns into stacked cards matching §1.2.4 without horizontal scroll trapping.
 
 ---
 
@@ -586,11 +653,11 @@ flowchart LR
 4. **UI State Structs**:
    - `ServerManagerState` (inside `src/vault_manager.rs`): holds local `Vaults`, saved `Vec<ServerProfile>`, per-server `ConnectionStatus`, cached `Vec<VaultSummary>`, `AddServerForm`, `AuthFlowState`, and `RemoteVaultModal`.
    - `AccountSettingsState` (inside `src/account_ui.rs`): lazily fetches `/v1/me`, `/v1/me/sessions`, `/v1/me/tokens`, `/v1/me/oauth-consents` only when `Page::Account` is opened (and on explicit refresh/mutation); clears sensitive transient buffers (`ChangePasswordForm`, `OneTimeSecretModal`) on close.
-   - `AdminSettingsState` (inside `src/admin_ui.rs`): holds active `AdminTab` (`Users`, `Invitations`, `OAuthClients`, `AuditLog`), per-tab cursor state & filters, `SelectedUserDetail` (profile + grants), and nested modal state (`CreateUserModal`, `CreateInviteModal`, `ResetPasswordModal`, `ConfirmDeleteUserModal`); cleared immediately on sign-out or server switch.
+   - `AdminSettingsState` (inside `src/admin_ui.rs`): holds active `AdminTab` (`Users`, `Invitations`, `OAuthClients`, `AuditLog`, `CollabSessions`), per-tab cursor state & filters, `SelectedUserDetail` (profile + grants), and nested modal state (`CreateUserModal`, `CreateInviteModal`, `ResetPasswordModal`, `ConfirmDeleteUserModal`, `DisconnectCollabSessionModal`); cleared immediately on sign-out or server switch.
 
 ### 5.2 Trait Seam Alignment (`rustidian-client`)
 
-To keep `src/account_ui.rs` and `src/admin_ui.rs` free of raw `reqwest` calls, `ServerClient` exposes two focused sub-traits aligned 1:1 with [openapi.yaml](./api/openapi.yaml):
+To keep `src/account_ui.rs`, `src/admin_ui.rs`, and `src/vault_manager.rs` free of raw `reqwest` calls, `ServerClient` exposes focused sub-traits aligned 1:1 with [openapi.yaml](./api/openapi.yaml), [CLIENT_SERVER_ARCHITECTURE.md](./CLIENT_SERVER_ARCHITECTURE.md) §4.2, and [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §7 (with vault collaboration settings read/updated via `VaultBackend::vault_settings` / `patch_vault_settings`, and in-editor collaboration mediated via `VaultBackend::collab() -> Option<&dyn CollabClient>`):
 
 - **`AccountClient`** (`ServerClient::account() -> Option<&dyn AccountClient>`, `None` when `auth_mode == none`):
   - `get_me() -> CurrentUserProfile` (`GET /v1/me`)
@@ -620,10 +687,12 @@ To keep `src/account_ui.rs` and `src/admin_ui.rs` free of raw `reqwest` calls, `
   - `list_oauth_clients(CursorQuery) -> OAuthClientPage` (`GET /v1/admin/oauth-clients`)
   - `revoke_oauth_client(client_id) -> ()` (`DELETE /v1/admin/oauth-clients/{client_id}`)
   - `query_audit_log(AuditLogQuery) -> AuditLogPage` (`GET /v1/admin/audit-log`)
+  - `list_collab_sessions(filter: AdminCollabSessionFilter, cursor: Option<&str>, limit: Option<u32>) -> AdminCollabSessionPage` (`GET /v1/admin/collab/sessions`)
+  - `disconnect_collab_session(session_id: &str) -> ()` (`DELETE /v1/admin/collab/sessions/{session_id}`)
 
 ### 5.3 Command Palette Additions (`src/commands.rs`)
 
-Add five commands to `src/commands.rs::ALL` (all `Scope::Global`, empty default shortcut so existing hotkeys never collide, customizable in `Page::Hotkeys`), gated in `NotesApp::command_available(name)` alongside `plugin_command_available`:
+Add ten commands to `src/commands.rs::ALL` (five server/account/admin commands + five collaborative workflow commands; all `Scope::Global`, empty default shortcut so existing hotkeys never collide, customizable in `Page::Hotkeys`), gated in `NotesApp::command_available(name)` alongside `plugin_command_available`:
 
 | Command Name | `Scope` | Availability Predicate | Action |
 | :--- | :--- | :--- | :--- |
@@ -632,6 +701,11 @@ Add five commands to `src/commands.rs::ALL` (all `Scope::Global`, empty default 
 | `Server: Sign out` | `Scope::Global` | Connected to a remote server with `auth_mode != none` AND currently signed in | Runs sign-out flow (flushes/confirms dirty tabs, revokes token, clears keyring). |
 | `Account: Open account & server settings` | `Scope::Global` | Always available | Opens Settings directly on `Page::Account`. |
 | `Admin: Manage users & access` | `Scope::Global` | `auth_mode != none` AND `ServerClient::admin().is_some()` AND `role` in `{owner, admin}` | Opens Settings directly on `Page::Users`. |
+| `Collab: Follow collaborator…` | `Scope::Global` | `VaultCapabilities.realtime_collab == true` AND active tab has `> 1` participant | Opens the collaborator picker popover to follow a peer's live cursor/tab ([MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §8.1). |
+| `Collab: Stop following` | `Scope::Global` | `VaultCapabilities.realtime_collab == true` AND Follow Mode is active | Exits Follow Mode immediately. |
+| `Collab: Flush note to disk` | `Scope::Global` | `VaultCapabilities.realtime_collab == true` AND active tab is an open write-mode collaborative note | Invokes `CollabClient::flush_note` (`POST /v1/vaults/{vault_id}/notes/{path}:collab/flush`) to materialize CRDT bytes atomically to disk. |
+| `Collab: Release advisory lock` | `Scope::Global` | `VaultCapabilities.advisory_locks == true` AND active entry holds an advisory lock owned by caller (or caller has vault `admin` / server `owner`/`admin` for force release) | Releases (`force=false`) or prompts confirmation to force-release (`force=true`) via `DELETE /v1/vaults/{vault_id}/locks/{path}`. |
+| `Admin: View active collaborative sessions` | `Scope::Global` | `auth_mode != none` AND `ServerFeatures.realtime_collab == true` AND `ServerClient::admin().is_some()` AND `role` in `{owner, admin}` AND token has `admin:server` scope | Opens Settings directly on `Page::Users` with Tab 5 (`Active Collab`) selected. |
 
 ### 5.4 Canonical RFC 9457 & Network Error Handling Matrix
 
@@ -640,13 +714,15 @@ Every non-2xx API response parses `application/problem+json` (`ProblemDetails`) 
 | HTTP Status | `ProblemCode` | UI Presentation & Recovery Behavior |
 | :---: | :--- | :--- |
 | `400` | `invalid_request` | Inline form error showing `detail` (e.g., invalid username pattern, malformed URL, invalid password length). Keeps form open & focused. |
-| `401` | `unauthorized` | Client automatically attempts **one** silent `refresh_token` rotation first. If refresh fails (or credential is a PAT / reuse detected), transitions server badge to `Auth required`, shows non-blocking Re-auth Banner in workspace (or inline `[ Sign in… ]` in Settings/Switcher), preserves all dirty editor buffers. |
+| `401` | `unauthorized` | Client automatically attempts **one** silent `refresh_token` rotation first. If refresh fails (or credential is a PAT / reuse detected), transitions server badge to `Auth required`, shows non-blocking Re-auth Banner in workspace (or inline `[ Sign in… ]` in Settings/Switcher), preserves all dirty editor buffers and local WAL deltas. |
 | `403` | `insufficient_scope` | Inline warning naming `required_scopes` (e.g., *"Your current token lacks `admin:users` scope."*). For OAuth sessions, offers `[ Re-authorize with additional scopes ]` (step-up PKCE); for PATs, suggests creating a PAT with the required scope. |
 | `403` | `forbidden` | Inline permission notice (e.g., *"Only server owners can modify owner accounts"* or *"You don't have permission for this vault"*). No step-up button (re-auth cannot elevate RBAC/ACL). Refreshes `/v1/me` if role appears stale. |
 | `404` | `not_found` | Inline notice (*"This user, invite, token, or vault no longer exists"*), removes stale row from list, and returns from detail drawer to parent list. |
 | `409` | `conflict` | Inline conflict banner inside active modal: duplicate username/email highlights field; **last-owner guard** displays *"Cannot demote, suspend, or delete the last active server owner"* and refreshes the user list. |
-| `412` | `revision_mismatch` | In vault settings (`PATCH /v1/vaults/{vault_id}`): reloads latest `VaultDetail` and shows *"Vault settings were updated by someone else — review and save again."* (In note editing: handled by standard conflict-copy/overwrite dialog.) |
+| `409` | `collab_limit_reached` | Non-blocking workspace banner/notice (*"This note has reached its maximum concurrent editors (`max_editors_per_note`). Opened in read-only mode until another editor leaves."*). Keeps note readable, preserves any local draft, and offers `[ Retry edit mode ]`. |
+| `412` | `revision_mismatch` | In vault settings (`PATCH /v1/vaults/{vault_id}`): reloads latest `VaultDetail` and shows *"Vault settings were updated by someone else — review and save again."* In note editing: if `RevisionMismatchProblem.active_collab_session == true` (with `active_editors_count`), informs the user that `active_editors_count` collaborators are currently editing the note and offers to attach via live collaboration (`CollabDocHandle`) or merge via `patchNote`; otherwise opens the standard conflict-copy/overwrite dialog. |
 | `422` | `unprocessable_entity` | Inline validation message displaying `detail` without closing the dialog. |
+| `423` | `locked` | Parses `LockedProblem.lock` (`owner_display_name`, `expires_at`, `reason`, `lock_id`). Shows the non-blocking advisory lock banner (*"Locked by `<owner>` until `<time>` — viewing read-only"*), disables mutating controls for the locked entry, and for vault `admin` / server `owner`/`admin` offers `[ Force unlock… ]` (confirmation modal → `DELETE /v1/vaults/{vault_id}/locks/{path}?force=true`). |
 | `429` | `rate_limited` | Reads `Retry-After` header; disables submit button with live countdown (*"Too many requests — retry in 12 s"*) and schedules a single wakeup via `ctx.request_repaint_after`. |
 | `501` | `auth_disabled` / `capability_unsupported` | Gracefully hides or disables unsupported controls (e.g., password change/reset in `oauth2-external`, admin panels when `auth_mode == none`, or unimplemented server features) and shows a calm informational notice rather than an error toast. |
 | `500` / `503` | `internal_error` / `service_unavailable` | Concise inline error + `[ Retry ]` button; logs `request_id` to `stderr` for server diagnostics (never displays raw stack traces). |
@@ -677,6 +753,7 @@ All `ui_probe::record` and `ui_probe::metric` identifiers follow Rustidian's exi
 | `server-more:<server_id>` | rect | Server overflow `[...]` menu button. |
 | `server-signin:<server_id>` | rect | Inline `Sign in` button on signed-out / auth-required server row. |
 | `server-vault:<server_id>/<vault_id>` | rect | Clickable remote vault row. |
+| `server-vault-editors:<server_id>/<vault_id>` | rect | Optional live active-editor badge on remote vault row (visible only when `realtime_collab == true` and editors `> 0`). |
 | `server-vault-more:<server_id>/<vault_id>` | rect | Remote vault overflow `[...]` menu button. |
 | `server-vault-create:<server_id>` | rect | `[ + Create remote vault… ]` button under a server. |
 | `server-add-url` | rect | Server URL `TextEdit` in Add Server modal. |
@@ -693,8 +770,14 @@ All `ui_probe::record` and `ui_probe::metric` identifiers follow Rustidian's exi
 | `server-vault-form-name` | rect | Vault name `TextEdit` in Create/Edit Remote Vault modal. |
 | `server-vault-form-submit` | rect | Create / Save remote vault primary button. |
 | `server-vault-delete-confirm` | rect | Destructive delete/unregister confirmation button. |
-| `workspace-connection-banner` | rect | Non-blocking reconnect / auth-required strip above workspace. |
+| `settings-collab-enabled` | rect | Vault Collaboration Settings `collab.enabled` toggle switch. |
+| `settings-collab-max-editors` | rect | Vault Collaboration Settings `collab.max_editors_per_note` numeric input. |
+| `settings-collab-flush-ms` | rect | Vault Collaboration Settings `collab.flush_debounce_ms` numeric input. |
+| `settings-collab-agent-presence` | rect | Vault Collaboration Settings `collab.show_agent_presence` toggle switch. |
+| `settings-collab-excalidraw` | rect | Vault Collaboration Settings `collab.excalidraw_crdt` toggle switch. |
+| `workspace-connection-banner` | rect | Non-blocking reconnect / offline WAL / auth-required strip above workspace. |
 | `workspace-connection-action` | rect | Primary CTA (`Retry now` / `Sign in…`) inside the connection banner. |
+| `workspace-permission-banner` | rect | Non-blocking mid-session `permission_changed` / `permission_revoked` notice strip. |
 | `remote-sse-connected` | metric | `1.0` when SSE stream is live, `0.0` otherwise. |
 | `remote-offline-pending-tabs` | metric | Count of dirty tabs waiting to sync while disconnected/unauthenticated. |
 
@@ -739,6 +822,7 @@ All `ui_probe::record` and `ui_probe::metric` identifiers follow Rustidian's exi
 | `admin-tab:invites` | rect | `Invitations` sub-tab button. |
 | `admin-tab:oauth-clients` | rect | `OAuth Clients` sub-tab button. |
 | `admin-tab:audit-log` | rect | `Audit Log` sub-tab button. |
+| `admin-tab:collab` | rect | `Active Collab` sub-tab button (absent when `realtime_collab == false` or lacking `admin:server`). |
 | `admin-user-search` | rect | Directory search input (`q`). |
 | `admin-user-filter-role` | rect | Role filter ComboBox. |
 | `admin-user-filter-status` | rect | Status filter ComboBox. |
@@ -771,10 +855,17 @@ All `ui_probe::record` and `ui_probe::metric` identifiers follow Rustidian's exi
 | `admin-audit-filter-action` | rect | Audit log action filter control. |
 | `admin-audit-row:<entry_id>` | rect | Audit log entry row rect. |
 | `admin-audit-load-more` | rect | Audit log `[ Load more… ]` button. |
+| `admin-collab-filter-vault` | rect | Vault filter ComboBox in Active Collab Sessions tab. |
+| `admin-collab-filter-user` | rect | User filter control in Active Collab Sessions tab. |
+| `admin-collab-session:<session_id>` | rect | Live collaborative session row rect in Active Collab Sessions tab. |
+| `admin-collab-disconnect:<session_id>` | rect | `[ Disconnect ]` action button on a live collaborative session row. |
+| `admin-collab-disconnect-confirm` | rect | Destructive confirm button in the Disconnect Session confirmation modal. |
+
+> **Editor-Canvas Collaborative Probes**: In-editor collaborative widgets (`collab-avatars`, `collab-avatar:<user_id>`, `collab-agent-badge`, `collab-cursor:<user_id>`, `collab-follow:<user_id>`, `collab-follow-stop`, `collab-status:<state>`, `collab-offline-banner`, `collab-lock-banner`, `collab-lock-force-release`, `collab-active-editors`, `collab-pending-wal-updates`) are specified in [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §8.5 and verified under `tests/gui_smoke.py --section collab` ([MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §9.4).
 
 ### 6.3 `tests/gui_smoke.py` Verification Sections
 
-Add two targeted sections to `tests/gui_smoke.py` (executed against a disposable `rustidian-server` spawned on an ephemeral loopback port over a disposable copy of `demo-vault/`, with isolated temporary `XDG_DATA_HOME` / `XDG_STATE_HOME`):
+Add two targeted sections to `tests/gui_smoke.py` (executed against a disposable `rustidian-server` spawned on an ephemeral loopback port over a disposable copy of `demo-vault/`, with isolated temporary `XDG_DATA_HOME` / `XDG_STATE_HOME`), complementing `--section collab` in [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §9.4:
 
 #### Section 1: `--section remote-server`
 
@@ -783,12 +874,12 @@ Add two targeted sections to `tests/gui_smoke.py` (executed against a disposable
 3. **Non-TLS LAN Guard**: Temporarily type `http://192.0.2.10:4193` into `server-add-url`; assert `server-add-insecure-optin` appears and `server-add-submit` stays disabled until checked. Restore loopback URL.
 4. **Sign-In (OAuth Loopback + PAT Fallback)**:
    - Click `server-add-submit`; assert `server-auth-wait`, `server-auth-copy-link`, and `server-auth-cancel` appear; cancel and verify clean return.
-   - Click `server-add-use-pat`, enter a test owner PAT (`rstd_pat_...`), submit, assert `server-status:<id>` transitions to `Connected` and remote `demo-vault` appears as `server-vault:<id>/demo`.
-5. **Open Remote Vault & Non-Blocking Disconnect Resilience**:
+   - Click `server-add-use-pat`, enter a test owner PAT (`rstd_pat_...`), submit, assert `server-status:<id>` transitions to `Connected` and remote `demo-vault` appears as `server-vault:<id>/demo` (with `server-vault-editors:<id>/demo` appearing once a collaborative editor attaches).
+5. **Open Remote Vault & Non-Blocking Disconnect / WAL Resilience**:
    - Click remote `demo-vault`, verify editor opens and `remote-sse-connected == 1.0`.
    - Type an edit into a note, then stop the test server while dirty.
-   - Assert `workspace-connection-banner` appears, `remote-offline-pending-tabs >= 1.0`, the editor remains responsive to further typing (zero modal lockup), and restarting the server clears the banner and persists the exact edited Markdown bytes on server disk.
-6. **Remote Vault CRUD**: Create a new remote vault (`server-vault-create:<id>`), verify it appears in the list, unregister it (`delete_files=false`), and verify server disk files remain untouched.
+   - Assert `workspace-connection-banner` appears, `remote-offline-pending-tabs >= 1.0` (or `collab-pending-wal-updates >= 1.0` when `realtime_collab == true`), the editor remains responsive to further typing (zero modal lockup), and restarting the server clears the banner and persists the exact edited Markdown bytes on server disk.
+6. **Remote Vault CRUD & Vault Collaboration Settings**: Create a new remote vault (`server-vault-create:<id>`), open its settings modal, verify `settings-collab-enabled`, `settings-collab-max-editors`, `settings-collab-flush-ms`, `settings-collab-agent-presence`, and `settings-collab-excalidraw` persist via `PATCH /v1/vaults/{vault_id}/settings`, then unregister the vault (`delete_files=false`) and verify server disk files remain untouched.
 
 #### Section 2: `--section user-management`
 
@@ -806,9 +897,11 @@ Add two targeted sections to `tests/gui_smoke.py` (executed against a disposable
    - Open `bob`'s detail view, change `admin-grant:demo` to `Read`, verify server `GET /v1/admin/users/<bob_id>/vault-grants` reflects `read`.
    - Trigger `admin-user-detail-reset-password`, assert `admin-user-detail-temp-password` show-once modal appears.
    - Trigger `admin-user-detail-delete`, verify `admin-user-delete-confirm` stays disabled until `bob` is typed into `admin-user-delete-input`, then confirm and assert `bob` is removed.
-4. **Invitations, OAuth Clients & Audit Log**:
+4. **Invitations, OAuth Clients, Active Collab Sessions & Audit Log**:
    - `admin-tab:invites`: create invite → assert `admin-invite-secret` modal appears → close → revoke pending invite.
    - `admin-tab:oauth-clients`: verify registered test DCR client appears (`admin-oauth-client:<id>`) → revoke client → assert removal.
-   - `admin-tab:audit-log`: verify audit rows (`admin-audit-row:<id>`) record the user creation, grant update, password reset, invite creation, and client revocation executed in the steps above.
+   - `admin-tab:collab`: with a secondary collaborative session connected on `demo`, filter via `admin-collab-filter-vault` and `admin-collab-filter-user`, verify `admin-collab-session:<session_id>` renders, click `admin-collab-disconnect:<session_id>` and confirm via `admin-collab-disconnect-confirm`; assert the target peer immediately receives `permission_revoked` (showing `workspace-permission-banner` without discarding any local draft) and the session row disappears.
+   - `admin-tab:audit-log`: verify audit rows (`admin-audit-row:<id>`) record the user creation, grant update, password reset, invite creation, client revocation, and collaborative session disconnect executed in the steps above.
 5. **Palette & Narrow Viewport Sanity**:
-   - Resize window to narrow mobile aspect ratio (`412 × 915`) and switch between Light (`Original teal`) and Dark (`Midnight Ice`) themes while `Page::Account` and `Page::Users` are open; assert zero clipped/off-screen primary buttons and zero `spacing_scale.rs` violations.
+   - Resize window to narrow mobile aspect ratio (`412 × 915`) and switch between Light (`Original teal`) and Dark (`Midnight Ice`) themes while `Page::Account` and `Page::Users` (including `admin-tab:collab`) are open; assert zero clipped/off-screen primary buttons and zero `spacing_scale.rs` violations.
+   - *(Full two-window live co-editing, remote cursors, Follow Mode, per-user Undo/Redo, offline WAL merge, and advisory lock banner checks run in `tests/gui_smoke.py --section collab`, specified in [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md) §9.4.)*

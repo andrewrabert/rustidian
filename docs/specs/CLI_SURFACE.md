@@ -2,7 +2,7 @@
 
 **Status:** Draft (Implementation-Ready Surface Contract)  
 **Crate:** `crates/rustidian-cli` · **Binary:** `rustidian-cli`  
-**Companion Specs:** [Spec Index](./README.md) · [Client–Server Architecture](./CLIENT_SERVER_ARCHITECTURE.md) · [Auth & MCP](./api/AUTH_AND_MCP.md) · [OpenAPI](./api/openapi.yaml) · [MCP Contract](./api/mcp-contract.json)
+**Companion Specs:** [Spec Index](./README.md) · [Client–Server Architecture](./CLIENT_SERVER_ARCHITECTURE.md) · [Multiuser Editing](./MULTIUSER_EDITING.md) · [Auth & MCP](./api/AUTH_AND_MCP.md) · [OpenAPI](./api/openapi.yaml) · [MCP Contract](./api/mcp-contract.json)
 
 ---
 
@@ -12,17 +12,19 @@
 
 `rustidian-cli` is a standalone Rust binary built in `crates/rustidian-cli` with dependencies restricted strictly to `rustidian-protocol`, `rustidian-client`, and `clap` (plus terminal/keyring helpers). It **never** calls `rustidian-core` or reads/writes vault files directly on disk.
 
-Every command constructs a `Box<dyn rustidian_client::ServerClient>` and operates strictly through the `ServerClient`, `VaultBackend`, `HistoryClient`, `ProfileClient`, and `AdminClient` trait seam defined in [CLIENT_SERVER_ARCHITECTURE.md](./CLIENT_SERVER_ARCHITECTURE.md). Consequently, every command, flag, output schema, and exit code behaves identically across all three deployment topologies:
+Every command constructs a `Box<dyn rustidian_client::ServerClient>` and operates strictly through the `ServerClient`, `VaultBackend`, `CollabClient`, `HistoryClient`, `ProfileClient`, and `AdminClient` trait seam defined in [CLIENT_SERVER_ARCHITECTURE.md](./CLIENT_SERVER_ARCHITECTURE.md) and [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md). Consequently, every command, flag, output schema, and exit code behaves identically across all three deployment topologies:
 
 | Topology | Connection Target | Concrete Client Implementation | Auth Mode |
 | :--- | :--- | :--- | :--- |
-| **Local Embedded** | `--local <dir>`, `--server local://<dir>`, or default local vault | `LocalClient` (in-process `rustidian-core`, zero sockets) | `none` |
-| **Local Daemon** | `--server unix:///run/user/<uid>/rustidian/server.sock` or `--server http://127.0.0.1:4193` | `RemoteClient` over UDS / loopback HTTP | `none` or `BearerToken` |
-| **Remote HTTPS Server** | `--server https://notes.example.com` or `--profile <name>` | `RemoteClient` over HTTPS (`/v1/*`, SSE, `/mcp`) | `oauth2-embedded` or `oauth2-external` (OAuth 2.1 PKCE / PAT) |
+| **Local Embedded** | `--local <dir>`, `--server local://<dir>`, or default local vault | `LocalClient` (in-process `rustidian-core`, zero sockets, zero CRDT overhead) | `none` |
+| **Local Daemon** | `--server unix:///run/user/<uid>/rustidian/server.sock` or `--server http://127.0.0.1:4193` | `RemoteClient` over UDS / loopback HTTP (`rustidian.collab.v1` enabled) | `none` or `BearerToken` |
+| **Remote HTTPS Server** | `--server https://notes.example.com` or `--profile <name>` | `RemoteClient` over HTTPS (`/v1/*`, SSE, `/collab/ws`, `/mcp`) | `oauth2-embedded` or `oauth2-external` (OAuth 2.1 PKCE / PAT) |
+
+On both **Local Daemon** and **Remote Server** topologies, `rustidian-cli` seamlessly interoperates with live multiuser collaborative sessions (desktop GUI, Android, CLI, HTTP, and MCP agents) via `note patch`, `note edit --merge crdt`, `collab`, `lock`, and `admin collab`—merging surgical CLI edits into active CRDT rooms without clobbering concurrent human keystrokes, cursors, or per-user undo stacks. Mode 1 (**Local Embedded**) returns `VaultCapabilities.realtime_collab == false` and `advisory_locks == false` and pays zero CRDT runtime overhead.
 
 #### Hard Invariants Preserved by the CLI
-- **Ordinary Markdown bytes**: `note read --format raw` and `note write <path> -` preserve exact UTF-8 bytes verbatim (no `\r\n` ↔ `\n` normalization, no trailing-newline injection, no frontmatter rewriting).
-- **Atomic saving & external-change detection**: all writes pass through `rustidian-core`'s atomic write + compare-and-swap (CAS) pipeline (`If-Match` / `If-None-Match`).
+- **Ordinary Markdown bytes**: `note read --format raw` and `note write <path> -` preserve exact UTF-8 bytes verbatim (no `\r\n` ↔ `\n` normalization, no trailing-newline injection, no frontmatter rewriting), and no CRDT sidecar metadata is ever written inside `<vault>/`.
+- **Atomic saving & external-change detection**: all writes pass through `rustidian-core`'s atomic write + compare-and-swap (CAS) pipeline (`If-Match` / `If-None-Match`) or merge cleanly through the server's CRDT materialization pipeline when a live collaborative session is active.
 - **Zero `.obsidian/` mutations**: the CLI never writes to `.obsidian/`; it reads vault configuration exclusively via `GET /v1/vaults/{vault_id}/config`.
 - **Safe paths**: vault-relative paths use POSIX forward slashes (`/`), have no leading `/`, no `..`, no NUL bytes, and reject symlink escapes.
 
@@ -71,7 +73,7 @@ Global flags may appear before or after subcommands (`clap` `global = true`):
 | `--verbose` | `-v` | *(repeatable)* | `0` | Increase diagnostic logging on `stderr` (`-v`: request summary; `-vv`: HTTP status/headers/SSE frames with `Authorization`, `Cookie`, and token bodies strictly redacted). |
 | `--no-color` | — | *(flag)* | `false` | Disable ANSI color/styling on stdout and stderr. Automatically enabled when stdout/stderr is not a TTY or `NO_COLOR` is set. |
 | `--yes` | `-y` | *(flag)* | `false` | Automatically confirm destructive prompts (e.g., `vault delete`, `recovery clear`, `admin users delete`) without reading from TTY. |
-| `--timeout` | — | `<DURATION>` | `30s` | Per-request network/RPC timeout (e.g., `500ms`, `15s`, `2m`). Ignored for long-lived streams (`vault watch`, `mcp serve --stdio`). |
+| `--timeout` | — | `<DURATION>` | `30s` | Per-request network/RPC timeout (e.g., `500ms`, `15s`, `2m`). Ignored for long-lived streams (`vault watch`, `collab watch`, `mcp serve --stdio`). |
 | `--help` | `-h` | *(flag)* | — | Print help for the binary or subcommand and exit `0`. |
 | `--version` | `-V` | *(flag)* | — | Print `rustidian-cli <version>` and exit `0`. |
 
@@ -165,7 +167,7 @@ For every vault-scoped command, the target `vault_id` is resolved as follows:
 
 - **`text`** *(default)*: Human-readable aligned tables, indented trees, or concise status lines. When `stdout` is not a TTY, ANSI color codes and interactive spinners are disabled automatically; tabular columns remain clean and parseable.
 - **`json`** *(alias `--json`)*: Single valid UTF-8 JSON value matching the canonical DTO schema in [api/openapi.yaml](./api/openapi.yaml). Collections return the full object (`{ "items": [...], "next_cursor": ... }` or schema-matched envelope). On error, when `--json` / `--format json` is set, `stderr` receives the structured RFC 9457 `ProblemDetails` JSON object (`{ "type", "title", "status", "code", "detail", ... }`) so scripts can inspect `code`, `current_revision`, or `required_scopes` programmatically.
-- **`ndjson`**: One compact JSON object per `\n`-terminated line. Used naturally by streaming commands (`vault watch`) and optionally on list commands (`note list`, `search query`, `admin audit list`) for streaming `jq`/pipeline consumption.
+- **`ndjson`**: One compact JSON object per `\n`-terminated line. Used naturally by streaming commands (`vault watch`, `collab watch`) and optionally on list commands (`note list`, `search query`, `admin audit list`) for streaming `jq`/pipeline consumption.
 - **`raw`**: Exact unformatted payload bytes directly to `stdout` with zero framing or trailing newline added (`note read --format raw` / `--raw`, `attachment get`, `recovery show`, `template render`, `prefs theme-css get`). Commands without a natural raw byte payload reject `--format raw` with exit code `2`.
 
 ### 3.3 Byte-Exact `stdin` Piping
@@ -175,36 +177,47 @@ Commands that accept `-` as a content/file source read `stdin` verbatim:
 - **`attachment put <path> -`** and **`attachment import -`**: reads arbitrary binary bytes from `stdin` until EOF (up to server `limits.max_attachment_bytes`).
 - **Interactive prompt guard**: whenever `stdin` is consumed for payload data (`-`), interactive confirmations and conflict prompts read from `/dev/tty` (Unix) / `CONIN$` (Windows) if available, or fail deterministically when non-interactive (requiring `--yes` or `--on-conflict`).
 
-### 3.4 Optimistic Concurrency (CAS) Contract on Mutating Commands
+### 3.4 Optimistic Concurrency (CAS), Collaborative Merge & Advisory Lock Contract
 
-All mutating commands expose uniform optimistic-concurrency flags aligned with [api/AUTH_AND_MCP.md §6.3](./api/AUTH_AND_MCP.md) and [api/mcp-contract.json](./api/mcp-contract.json):
+All mutating commands expose uniform optimistic-concurrency and advisory-lock flags aligned with [api/AUTH_AND_MCP.md §6.3](./api/AUTH_AND_MCP.md), [MULTIUSER_EDITING.md](./MULTIUSER_EDITING.md), and [api/mcp-contract.json](./api/mcp-contract.json):
 
 | CLI Flag | HTTP Wire Mapping | MCP Mapping | Semantics |
 | :--- | :--- | :--- | :--- |
 | `--if-match <REVISION>` | `If-Match: "<REVISION>"` | `expected_revision` | Commit only if current server revision equals `<REVISION>`; otherwise abort with `412 revision_mismatch` (exit `6`). |
 | `--if-not-exists` | `If-None-Match: *` | `if_not_exists: true` | Atomic noclobber creation; fail with `412 revision_mismatch` / `409 conflict` (exit `6`) if target already exists. |
 | `--on-conflict <POLICY>` | `?on_conflict=fail\|copy\|overwrite` | `on_conflict` | `fail` *(default)*: abort with exit `6`; `copy` *(file/note/attachment writes)*: atomically write `<stem> conflict copy.<ext>` (or `<stem> conflict copy N.<ext>`) without touching the original; `overwrite`: snapshot displaced bytes into File Recovery (for notes) and replace atomically. |
+| `--lock-id <LOCK_ID>` | `X-Rustidian-Lock-Id: <LOCK_ID>` (or body/query `lock_id`) | `lock_id` | Supplies an active advisory lease lock ID when writing, patching, renaming, moving, or trashing a locked entry. Omitting or passing a non-matching lease on a locked entry fails with `423 Locked` (`locked`, exit `6`). |
 
 Mutating commands always include the resulting `revision` in `--format json` output (and display or omit cleanly in `text` mode; `--print-revision` prints only the new `revision` token for shell capture in CAS pipelines).
 
-#### `$VISUAL` / `$EDITOR` Interactive CAS Workflow (`rustidian-cli note edit <path>`)
+When a stateless write (`note write`, `note edit --merge cas`, etc.) receives **`412 Precondition Failed`** (`revision_mismatch`), `rustidian-cli` checks the `RevisionMismatchProblem` payload for `active_collab_session` and `active_editors_count`. When `active_collab_session == true`, `stderr` explicitly surfaces the live collaborative state (e.g., `Conflict (412 revision_mismatch): live collaborative session active (active_editors_count=2). Retry with 'rustidian-cli note patch', 'rustidian-cli note edit --merge crdt', or '--on-conflict copy'.`) and includes both fields verbatim in `--json` error output.
 
-`note edit <path>` guarantees that editing a note in an external terminal editor never silently clobbers concurrent edits from the desktop GUI, another CLI invocation, Git, or an MCP agent:
+#### `$VISUAL` / `$EDITOR` Interactive CAS & CRDT Workflow (`rustidian-cli note edit <path>`)
+
+`note edit <path>` supports `--merge <cas|crdt>` so editing a note in an external terminal editor never silently clobbers concurrent edits from the desktop GUI, another CLI invocation, Git, or an MCP agent:
+
+- `--merge cas` *(default on Mode 1 Local Embedded and when `VaultCapabilities.realtime_collab == false`)*: commits via `PUT /v1/vaults/{vault_id}/notes/{path}` guarded by `If-Match`.
+- `--merge crdt` *(available when `VaultCapabilities.realtime_collab == true`; returns exit `7` `capability_unsupported` if unsupported)*: commits via `PATCH /v1/vaults/{vault_id}/notes/{path}` (`patchNote`) using `three_way_text` + `base_revision` (plus optional `--lock-id` and `--origin-hint`), so concurrent human collaborators' edits merge cleanly into the live CRDT room without clobbering!
+
+Execution sequence:
 
 1. **Read baseline**: Fetches exact note bytes and initial `revision` (`rev_0`) via `read_note` (or starts from empty buffer with `if_not_exists = true` when `--create` is passed and the note does not yet exist).
 2. **Stage temp file**: Writes exact bytes to a private `0600` temporary file inside `$TMPDIR` with the original filename suffix (e.g., `rustidian-edit-XXXXXX-<stem>.md`) so editor filetype detection works properly.
 3. **Launch editor**: Spawns `$VISUAL` → `$EDITOR` → platform fallback (`vi` / `nano`) attached to the controlling terminal. If the editor exits non-zero, preserves the temp file, reports its path on `stderr`, and exits `1`.
 4. **No-op detection**: Compares edited bytes against baseline bytes. If byte-for-byte identical, deletes the temp file and exits `0` without issuing any write (preserving mtime and recovery history).
-5. **CAS commit**: Submits `save_note` with `If-Match: "<rev_0>"` (or `If-None-Match: *` for `--create`).
+5. **Commit (`--merge cas` vs `--merge crdt`)**:
+   - In **`cas`** mode: submits `save_note` with `If-Match: "<rev_0>"` (or `If-None-Match: *` for `--create`) and optional `X-Rustidian-Lock-Id`.
+   - In **`crdt`** mode: submits `patchNote` (`PATCH /v1/vaults/{vault_id}/notes/{path}`) with `{ base_revision: rev_0, three_way_text: edited_text, lock_id, origin_hint }`. On success, prints the merged revision (and reports whether the edit merged into an active CRDT room).
 6. **Conflict resolution (`412 revision_mismatch`)**:
    - If `--on-conflict copy|overwrite|fail` was passed on the command line, applies that policy automatically.
-   - Else if attached to an interactive TTY, displays the server's `current_revision` and `modified_at` on `stderr` and prompts:
+   - Else if attached to an interactive TTY, displays the server's `current_revision`, `modified_at`, and (when present) `active_collab_session` + `active_editors_count` hints on `stderr` and prompts:
+     - `[m]` **Three-way CRDT merge** *(shown when `VaultCapabilities.realtime_collab == true`)* — retries via `PATCH .../notes/{path}` (`three_way_text` + `base_revision`) to merge cleanly with live collaborators.
      - `[c]` **Save conflict copy** (`on_conflict=copy`) — prints the created conflict copy path.
      - `[o]` **Overwrite** (`on_conflict=overwrite`) — snapshots displaced server bytes to File Recovery and writes edited buffer.
      - `[d]` **Show unified diff** — fetches current server bytes, displays a unified diff (server vs your edited buffer), and re-prompts.
      - `[e]` **Re-open editor** — lets you edit further before choosing again.
      - `[a]` **Abort** — leaves the temp file intact on disk, prints its path on `stderr`, and exits `6`.
-   - Else (non-interactive without `--on-conflict`): leaves the temp file intact on disk, prints its path and conflict metadata to `stderr`, and exits `6`.
+   - Else (non-interactive without `--on-conflict`): leaves the temp file intact on disk, prints its path and conflict metadata (including `active_collab_session` / `active_editors_count` hints) to `stderr`, and exits `6`.
 
 ### 3.5 Complete Exit Code Table
 
@@ -215,12 +228,12 @@ Mutating commands always include the resulting `revision` in `--format json` out
 | **`2`** | `USAGE_OR_VALIDATION` | `400` (`invalid_request`, `parse_error`), `413` (`payload_too_large`), `415` (`unsupported_media_type`), `422` (`unprocessable_entity`, `invalid_params`), bad CLI flags, ambiguous vault, invalid query/YAML | Fix arguments, path, UTF-8 payload, search syntax, or YAML frontmatter. |
 | **`3`** | `UNAUTHORIZED` | `401` (`unauthorized`) | Missing, expired, or invalid credentials. Run `rustidian-cli server login` or supply `RUSTIDIAN_TOKEN`. |
 | **`4`** | `FORBIDDEN` | `403` (`forbidden`, `insufficient_scope`) | Insufficient OAuth scope (stderr lists `required_scopes` for step-up re-login) or denied by `ServerRole` / `VaultPermission` / PAT vault allowlist. |
-| **`5`** | `NOT_FOUND` | `404` (`not_found`) | Vault, note, folder, attachment, bookmark, workspace, trash receipt, recovery version, or user does not exist (or vault hidden by ACL). |
-| **`6`** | `CONFLICT` | `409` (`conflict`), `412` (`revision_mismatch`) | CAS precondition failed, target already exists (`--if-not-exists`), external modification detected, or last-owner invariant violation. Re-read or pass `--on-conflict copy\|overwrite`. |
-| **`7`** | `CAPABILITY_UNSUPPORTED` | `501` (`auth_disabled`, `capability_unsupported`) | Feature disabled on target server (e.g., `admin` or `account` commands against `auth_mode: "none"` or `account password` against `oauth2-external`). |
+| **`5`** | `NOT_FOUND` | `404` (`not_found`) | Vault, note, folder, attachment, bookmark, workspace, trash receipt, recovery version, collab session, lock, or user does not exist (or vault hidden by ACL). |
+| **`6`** | `CONFLICT` | `409` (`conflict`, `collab_limit_reached`), `412` (`revision_mismatch`), `423` (`locked`) | Conflict / Precondition / Lock / Capacity: CAS precondition failed (`412` surfaces `active_collab_session` + `active_editors_count` hints when a live CRDT room is open), target already exists (`--if-not-exists`), advisory lease lock held by another user (`423 locked` — pass `--lock-id <LOCK_ID>` via `X-Rustidian-Lock-Id` if you hold the lease, wait for expiry, or admin `lock release --force`), max concurrent editors exceeded (`409 collab_limit_reached`), or last-owner invariant violation. Re-read, switch to `note patch` / `note edit --merge crdt`, or pass `--on-conflict copy\|overwrite`. |
+| **`7`** | `CAPABILITY_UNSUPPORTED` | `501` (`auth_disabled`, `capability_unsupported`) | Feature disabled on target server (e.g., `admin` or `account` commands against `auth_mode: "none"`, `account password` against `oauth2-external`, or `collab` / `lock` / `note edit --merge crdt` against Mode 1 Local Embedded or a server with `realtime_collab == false` / `advisory_locks == false`). |
 | **`8`** | `RATE_LIMITED` | `429` (`rate_limited`) | Exceeded server rate limit; `stderr` includes `Retry-After` seconds for backoff scripts. |
 | **`9`** | `TRANSPORT_UNAVAILABLE` | `503` (`service_unavailable`), DNS/TLS/connect/timeout error, broken UDS | Server unreachable, starting up, or timed out; safe to retry with backoff. |
-| **`130`** | `INTERRUPTED` | `SIGINT` (Ctrl-C) | Clean user interruption (e.g., stopping `vault watch` or `mcp serve --stdio`). |
+| **`130`** | `INTERRUPTED` | `SIGINT` (Ctrl-C) | Clean user interruption (e.g., stopping `vault watch`, `collab watch`, or `mcp serve --stdio`). |
 
 ---
 
@@ -228,7 +241,7 @@ Mutating commands always include the resulting `revision` in `--format json` out
 
 Every endpoint under `/v1/*` in [api/openapi.yaml](./api/openapi.yaml) and every tool in [api/mcp-contract.json](./api/mcp-contract.json) has a first-class, scriptable CLI command below.
 
-> **Convention**: In the tables below, `[CAS]` indicates support for `--if-match <REV>`, `--if-not-exists`, and `--on-conflict <fail|copy|overwrite>` as applicable to that resource. Vault-relative `<path>` arguments always use forward slashes (e.g., `Projects/Roadmap.md`); the CLI automatically handles `%2F` percent-encoding for custom-method REST routes (`:outline`, `:properties`, etc.).
+> **Convention**: In the tables below, `[CAS]` indicates support for `--if-match <REV>`, `--if-not-exists`, `--on-conflict <fail|copy|overwrite>`, and (for file/note/attachment/entry mutations on locked resources) `--lock-id <LOCK_ID>` (`X-Rustidian-Lock-Id`) as applicable to that resource. Vault-relative `<path>` arguments always use forward slashes (e.g., `Projects/Roadmap.md`); the CLI automatically handles `%2F` percent-encoding for custom-method REST routes (`:outline`, `:properties`, `:collab`, etc.).
 
 ---
 
@@ -285,7 +298,7 @@ rustidian-cli server capabilities --json
 | `rustidian-cli vault reindex` | `--wait` | `POST /v1/vaults/{vault_id}/reindex` | `vault_reindex` | Triggers a full vault re-scan/re-index; `--wait` blocks until complete. |
 | `rustidian-cli vault config` | — | `GET /v1/vaults/{vault_id}/config` | `vault_config` | Prints effective vault configuration merged from read-only `.obsidian/*.json` imports and vault overrides. |
 | `rustidian-cli vault tree` | `--prefix <dir>`, `--include-timestamps` | `GET /v1/vaults/{vault_id}/tree` | `vault_tree` | Prints vault hierarchy as an indented ASCII/Unicode tree (`text`) or structured JSON tree (`json`). |
-| `rustidian-cli vault watch` | `--since <event_id>`, `--event <type>` (repeatable), `--no-heartbeat` | `GET /v1/vaults/{vault_id}/events` | *(SSE / MCP subscriptions)* | Streams real-time `ServerEvent` envelopes until `SIGINT` (exit `130`). Defaults to `ndjson` when stdout is piped and human-readable timestamped lines on TTY. Automatically reconnects with `Last-Event-ID`; logs a stderr notice on `vault.resync_required`. |
+| `rustidian-cli vault watch` | `--since <event_id>`, `--event <type>` (repeatable), `--no-heartbeat` | `GET /v1/vaults/{vault_id}/events` | *(SSE / MCP subscriptions)* | Streams all 24 canonical real-time `ServerEvent` envelopes (including `collab.session_started`, `collab.session_ended`, `collab.presence_changed`, and `lock.changed`) until `SIGINT` (exit `130`). Defaults to `ndjson` when stdout is piped and human-readable timestamped lines on TTY. Automatically reconnects with `Last-Event-ID`; logs a stderr notice on `vault.resync_required`. |
 
 ```sh
 rustidian-cli vault tree --prefix Projects --include-timestamps
@@ -301,9 +314,10 @@ rustidian-cli vault watch --format ndjson --since 1042 --event note.upserted --e
 | `rustidian-cli note list` | `--prefix <dir>`, `--tag <tag>`, `--sort <path\|modified\|created\|size>`, `--limit <n>`, `--cursor <c>` | `GET /v1/vaults/{vault_id}/notes` | `note_list` | Lists notes with path, size, `paged` flag, tags, `modified_at`, and `revision`. |
 | `rustidian-cli note create [path]` | `--folder <dir>`, `--content <str>`, `--file <local>`, `--stdin`, `--on-conflict <fail\|copy>`, `--auto-suffix`, `--print-revision` | `POST /v1/vaults/{vault_id}/notes` | `note_create` | Creates a new note atomically (default noclobber). If `<path>` is omitted, creates an untitled note in `--folder` (or vault root). |
 | `rustidian-cli note read <path>` | `--offset <bytes>`, `--limit <bytes>`, `--raw` (alias for `--format raw`), `--metadata-only` | `GET /v1/vaults/{vault_id}/notes/{path}` | `note_read` | Reads note content. `--format raw` / `--raw` writes **exact UTF-8 bytes** to `stdout` (respecting `--offset`/`--limit` UTF-8 character-boundary paging for `>= 256 KiB` files). `--format json` returns `{ path, content, revision, sha256, bytes, total_bytes, offset, truncated, next_offset, ... }`. |
-| `rustidian-cli note write <path> [source]` | `source`: `-` (stdin) or omitted with `--file <local>` / `--content <str>`; `--create-parents`, `--no-recovery`, `--print-revision`, `[CAS]` | `PUT /v1/vaults/{vault_id}/notes/{path}` | `note_write` | Writes exact UTF-8 bytes atomically. Supports `If-Match`, `If-None-Match: *`, and `--on-conflict fail\|copy\|overwrite`. |
-| `rustidian-cli note append <path> [source]` | `source`: `-` (stdin) or `--content <str>` / `--file <local>`; `--separator <str>` (default `\n`), `--no-separator`, `--create`, `--max-retries <n>` (default `3`), `--print-revision` | `GET` + `PUT /v1/vaults/{vault_id}/notes/{path}` (`If-Match`) | `note_read` + `note_write` | Safe client-side read-modify-write loop: reads current exact bytes + `revision`, appends supplied UTF-8 bytes verbatim, and commits with `If-Match`. On `412 revision_mismatch`, automatically retries up to `--max-retries` before exiting `6`. |
-| `rustidian-cli note edit <path>` | `--editor <cmd>`, `--create`, `--on-conflict <fail\|copy\|overwrite>` | `GET` + `PUT /v1/vaults/{vault_id}/notes/{path}` (`If-Match`) | `note_read` + `note_write` | Opens note in `$VISUAL` / `$EDITOR` with full CAS protection and interactive conflict resolution (see §3.4). |
+| `rustidian-cli note write <path> [source]` | `source`: `-` (stdin) or omitted with `--file <local>` / `--content <str>`; `--create-parents`, `--no-recovery`, `--print-revision`, `[CAS]` | `PUT /v1/vaults/{vault_id}/notes/{path}` | `note_write` | Writes exact UTF-8 bytes atomically. Supports `If-Match`, `If-None-Match: *`, `--lock-id`, and `--on-conflict fail\|copy\|overwrite`. On `412 revision_mismatch` with an active collaborative session, surfaces `active_collab_session` + `active_editors_count` hints on `stderr`. |
+| `rustidian-cli note patch <path>` | `--edit <start>:<end>:<replacement>` *(repeatable UTF-8 byte-range surgical edits)* OR `--edits-json <file\|->` OR `--three-way <file\|->` with `--base-revision <rev>`; plus `--if-match <rev>`, `--lock-id <id>`, `--origin-hint <str>`, `--strict`, `--print-revision` | `PATCH /v1/vaults/{vault_id}/notes/{path}` (`patchNote`) | `note_patch` | Applies concurrent surgical byte-range edits or a CRDT three-way text merge anchored to `--base-revision`, seamlessly merging into any live collaborative CRDT room (preserving peer cursors and undo stacks) or committing atomically on disk when cold. Emits `NotePatchResponse` (`revision`, `sha256`, `merged_into_collab`, `applied_edits`). |
+| `rustidian-cli note append <path> [source]` | `source`: `-` (stdin) or `--content <str>` / `--file <local>`; `--separator <str>` (default `\n`), `--no-separator`, `--create`, `--max-retries <n>` (default `3`), `--lock-id <id>`, `--print-revision` | `GET` + `PUT /v1/vaults/{vault_id}/notes/{path}` (`If-Match`) | `note_read` + `note_write` | Safe client-side read-modify-write loop: reads current exact bytes + `revision`, appends supplied UTF-8 bytes verbatim, and commits with `If-Match`. On `412 revision_mismatch`, automatically retries up to `--max-retries` before exiting `6`. |
+| `rustidian-cli note edit <path>` | `--editor <cmd>`, `--create`, `--merge <cas\|crdt>` (default `cas` on Mode 1 Local Embedded; `crdt` uses `PATCH` three-way merge when `VaultCapabilities.realtime_collab == true`), `--on-conflict <fail\|copy\|overwrite>`, `--lock-id <id>`, `--origin-hint <str>` | `GET` + `PUT /v1/vaults/{vault_id}/notes/{path}` (`If-Match`) or `PATCH /v1/vaults/{vault_id}/notes/{path}` (`--merge crdt`) | `note_read` + `note_write` / `note_patch` | Opens note in `$VISUAL` / `$EDITOR` with full CAS or CRDT three-way merge protection and interactive conflict resolution (see §3.4). |
 | `rustidian-cli note duplicate <path>` | `--to <target-path>` | `POST /v1/vaults/{vault_id}/notes/{path}:duplicate` | `note_duplicate` | Atomically duplicates note bytes to `<target-path>` (or auto-suffixed sibling path). |
 | `rustidian-cli note import-html <path> <html-source>` | `<html-source>`: local `.html` file or `-` (stdin); `--source-url <url>`, `--include-source-frontmatter`, `[CAS]` | `POST /v1/vaults/{vault_id}/notes/{path}:import-html` | `note_import_html` | Converts HTML to Markdown via `rustidian-core`'s `htmd` pipeline and writes atomically to `<path>`. |
 | `rustidian-cli note outline <path>` | — | `GET /v1/vaults/{vault_id}/notes/{path}:outline` | `note_outline` | Lists document headings (`level`, `text`, `slug`, `line`, `byte_offset`). |
@@ -321,6 +335,12 @@ cat updated.md | rustidian-cli note write Projects/Plan.md - --if-match "$rev"
 
 # Surgical frontmatter edit
 rustidian-cli note prop set Projects/Plan.md status active --if-match "$rev"
+
+# Concurrent CRDT surgical patch (merges cleanly into active human sessions)
+rustidian-cli note patch Projects/Plan.md \
+  --base-revision "$rev" \
+  --edit '120:125:ready' \
+  --origin-hint "cli:release-bot"
 ```
 
 ---
@@ -429,8 +449,8 @@ rustidian-cli graph local Projects/Roadmap.md --depth 2 --neighbor-links --group
 | `rustidian-cli workspace activate <name>` | `[CAS]` | `POST /v1/vaults/{vault_id}/workspaces/{name}/activate` | `workspace_activate` | Marks `<name>` as the active vault workspace. |
 | `rustidian-cli table-layouts get` | — | `GET /v1/vaults/{vault_id}/table-layouts` | `table_layouts_get` | Prints saved Markdown table column widths. |
 | `rustidian-cli table-layouts set <json-file-or-stdin>` | `--merge`, `[CAS]` | `PUT /v1/vaults/{vault_id}/table-layouts` | `table_layouts_set` | Updates saved table column layouts. |
-| `rustidian-cli vault-settings get` | — | `GET /v1/vaults/{vault_id}/settings` | `vault_settings_get` | Prints mutable per-vault settings (`always_update_links`, `attachment_folder`, `note_aids`, `recovery_config`). |
-| `rustidian-cli vault-settings set` | `--always-update-links <bool>`, `--attachment-folder <dir>`, `--patch-json <file-or-stdin>`, `[CAS]` | `PATCH /v1/vaults/{vault_id}/settings` | `vault_settings_update` | Patches mutable per-vault settings (requires vault `admin` when auth is enabled). |
+| `rustidian-cli vault-settings get` | — | `GET /v1/vaults/{vault_id}/settings` | `vault_settings_get` | Prints mutable per-vault settings (`always_update_links`, `attachment_folder`, `note_aids`, `recovery_config`, `collab`). |
+| `rustidian-cli vault-settings set` | `--always-update-links <bool>`, `--attachment-folder <dir>`, `--collab-enabled <bool>`, `--collab-max-editors <2..128>`, `--collab-flush-ms <250..10000>`, `--collab-agent-presence <bool>`, `--collab-excalidraw-crdt <bool>`, `--patch-json <file-or-stdin>`, `[CAS]` | `PATCH /v1/vaults/{vault_id}/settings` | `vault_settings_update` | Patches mutable per-vault settings including `collab.*` real-time collaboration controls (requires vault `admin` when auth is enabled). |
 
 ---
 
@@ -452,7 +472,38 @@ rustidian-cli graph local Projects/Roadmap.md --depth 2 --neighbor-links --group
 
 ---
 
-### 4.11 `account` — Self-Service User Account, Sessions, PATs & OAuth Consents
+### 4.11 `collab` & `lock` — Real-Time Collaborative Editing, Presence & Advisory Locks
+
+> **Capability Gating**: When targeting Mode 1 Local Embedded (`VaultCapabilities.realtime_collab == false` and `advisory_locks == false`) or a server with collaborative features disabled, `collab` and `lock` subcommands exit cleanly with code **`7`** (`capability_unsupported`). All mutating `collab` and `lock` commands enforce server RBAC, vault ACLs, OAuth scopes, and advisory lock ownership (`423 locked` → exit `6`, `409 collab_limit_reached` → exit `6`).
+
+| Command | Arguments & Key Flags | HTTP Endpoint | MCP Tool | Behavior & Output |
+| :--- | :--- | :--- | :--- | :--- |
+| `rustidian-cli collab sessions` | — | `GET /v1/vaults/{vault_id}/collab/sessions` (`listCollabSessions`) | `collab_sessions_list` | Lists active collaborative CRDT rooms in the vault (`doc_id`, `path`, `doc_kind`, `editors_count`, `observers_count`, `dirty_unflushed`, participants, timestamps), sanitized to note paths visible to the caller. |
+| `rustidian-cli collab status <path>` | — | `GET /v1/vaults/{vault_id}/notes/{path}:collab` (`getNoteCollabStatus`) | `collab_note_status` | Prints collaborative room status for `<path>` (`active`, `doc_id`, `doc_kind`, `compaction_epoch`, `revision`, `editors_count`, `observers_count`, `dirty_unflushed`, `participants`, and any `active_lock`). |
+| `rustidian-cli collab sync <path>` | `--state-vector <b64>` *(empty string for initial pull)*, `--compaction-epoch <n>`, `--updates <b64\|file\|->` *(repeatable or stdin/file containing base64 update frames)*, `--client-seq <n>`, `--flush`, `--lock-id <id>` | `POST /v1/vaults/{vault_id}/notes/{path}:collab/sync` (`syncNoteCollab`) | `collab_note_sync` | Exchanges CRDT state vectors and pushes offline delta frames over HTTP as a WebSocket fallback. Pull-only sync requires `notes:read` + vault `read`; pushing `--updates` additionally enforces `notes:write` + vault `write` and `max_collab_update_bytes`. Prints `{ doc_id, compaction_epoch, state_vector_b64, missing_update_b64, reset_required, acked_client_seq, revision, active_editors_count }`. |
+| `rustidian-cli collab flush <path>` | `--capture-recovery` | `POST /v1/vaults/{vault_id}/notes/{path}:collab/flush` (`flushNoteCollab`) | `collab_note_flush` | Immediately materializes an active room's converged CRDT bytes atomically to the ordinary Markdown/Excalidraw file on disk; `--capture-recovery` additionally records a File Recovery snapshot. Prints `{ path, revision, sha256, bytes, flushed, recovery_version_id }`. |
+| `rustidian-cli collab watch [path]` | `--event <type>` *(repeatable: `doc_update`, `awareness_state`, `doc_relocated`, `doc_closed`, `permission_changed`)* | `GET /v1/vaults/{vault_id}/collab/ws` (`connectCollabWs`) | N/A (`DIFF-HM-15` — long-lived WS stream) | Connects to `GET /v1/vaults/{vault_id}/collab/ws` (`Sec-WebSocket-Protocol: rustidian.collab.v1`) in read-only observer mode (subscribing to `[path]` or observing active vault rooms) and streams live `doc_update`, `awareness_state`, `doc_relocated`, `doc_closed`, and `permission_changed` frames as `ndjson` (default when piped) or human-readable timestamped lines (default on TTY). Auto-reconnects with backoff; exits `130` on `SIGINT`. |
+| `rustidian-cli collab presence get` | `--path <path>` | `GET /v1/vaults/{vault_id}/presence` (`getVaultPresence`) | `presence_get` | Lists active ephemeral collaborator and AI/MCP/CLI agent presence entries in the vault (optionally filtered to `--path`). |
+| `rustidian-cli collab presence set` | `--path <path>` *(or `--clear` to clear active path)*, `--mode <reading\|editing\|drawing\|live\|source>`, `--cursor <byte>`, `--section <str>`, `--activity <str>`, `--ttl <secs>` *(5..120, default 30)* | `PUT /v1/vaults/{vault_id}/presence` (`setVaultPresence`) | `presence_set` | Publishes or refreshes an ephemeral CLI/automation presence heartbeat (`client_kind: "cli"`) with optional mode, byte cursor/section hint, and TTL (visibility obeys vault `collab.show_agent_presence`). |
+| `rustidian-cli lock list` | `--prefix <dir>` | `GET /v1/vaults/{vault_id}/locks` (`listVaultLocks`) | `locks_list` | Lists active renewable advisory lease locks in the vault (`lock_id`, `path`, `owner_display_name`, `client_kind`, `reason`, `acquired_at`, `expires_at`), optionally filtered by `--prefix`. |
+| `rustidian-cli lock acquire <path>` | `--ttl <secs>` *(15..600, default 120)*, `--reason <text>`, `--lock-id <id>` *(renew existing owned lease)*, `--force` *(break another user's lock; requires vault `admin` or server `owner`/`admin`)* | `POST /v1/vaults/{vault_id}/locks/{path}` (`acquireEntryLock`) | `lock_acquire` | Acquires or renews a renewable advisory lease lock on a binary attachment, non-CRDT Excalidraw scene, or note. Fails with exit `6` (`423 locked`, printing current owner and expiry on `stderr`) if held by another user without `--force`. |
+| `rustidian-cli lock release <path>` | `--lock-id <id>`, `--force` *(break another user's lock; audited as `lock.force_released`)*, `--yes` | `DELETE /v1/vaults/{vault_id}/locks/{path}` (`releaseEntryLock`) | `lock_release` | Releases an active advisory lease lock on `<path>`. Breaking another user's lease requires `--force` plus vault `admin` or server `owner`/`admin` permission. |
+
+```sh
+# Inspect live rooms and flush a note with a File Recovery checkpoint
+rustidian-cli collab sessions
+rustidian-cli collab status Projects/Roadmap.md
+rustidian-cli collab flush Projects/Roadmap.md --capture-recovery
+
+# Acquire an advisory lease lock, upload a binary PDF safely, and release the lock
+lock_id=$(rustidian-cli lock acquire Assets/Architecture.pdf --ttl 180 --reason "Updating diagram" --json | jq -r '.lock_id')
+rustidian-cli attachment put Assets/Architecture.pdf ./Architecture-v2.pdf --lock-id "$lock_id"
+rustidian-cli lock release Assets/Architecture.pdf --lock-id "$lock_id"
+```
+
+---
+
+### 4.12 `account` — Self-Service User Account, Sessions, PATs & OAuth Consents
 
 > **Auth Gating**: When targeting a `LocalClient` or a server with `auth_mode == "none"`, `account password`, `account sessions`, `account tokens`, and `account consents` return exit code **`7`** (`auth_disabled`) with a clear diagnostic message on `stderr`. `account password` also returns exit code **`7`** (`capability_unsupported`) under `oauth2-external`.
 
@@ -479,7 +530,7 @@ rustidian-cli account tokens create ci-docs-check \
 
 ---
 
-### 4.12 `admin` — Server Administration (Users, Vault Grants, Invites, OAuth Clients & Audit Log)
+### 4.13 `admin` — Server Administration (Users, Vault Grants, Invites, OAuth Clients, Active Collab Sessions & Audit Log)
 
 > **Auth & Role Gating**: All `admin` subcommands require `auth_mode != "none"` (otherwise clean exit code **`7`** `auth_disabled`), `ServerRole` in `["owner", "admin"]`, and the matching OAuth scope (`admin:users` or `admin:server`; otherwise clean exit code **`4`** `forbidden` / `insufficient_scope`).
 
@@ -502,11 +553,13 @@ rustidian-cli account tokens create ci-docs-check \
 | `rustidian-cli admin invites revoke <invite_id>` | `--yes` | `DELETE /v1/admin/invites/{invite_id}` | `admin_invite_revoke` | `admin:users` |
 | `rustidian-cli admin clients list` | `--limit <n>`, `--cursor <c>` | `GET /v1/admin/oauth-clients` | `admin_oauth_clients_list` | `admin:server` |
 | `rustidian-cli admin clients revoke <client_id>` | `--yes` | `DELETE /v1/admin/oauth-clients/{client_id}` | `admin_oauth_client_revoke` | `admin:server` |
+| `rustidian-cli admin collab list` | `--vault <id>`, `--user <id>`, `--cursor <c>`, `--limit <n>` | `GET /v1/admin/collab/sessions` (`adminListCollabSessions`) | `admin_collab_sessions_list` | `admin:server` |
+| `rustidian-cli admin collab disconnect <session_id>` | `--yes` | `DELETE /v1/admin/collab/sessions/{session_id}` (`adminDisconnectCollabSession`) | `admin_collab_session_disconnect` | `admin:server` |
 | `rustidian-cli admin audit list` | `--actor-id <user_id>`, `--action <event>`, `--vault <vault_id>`, `--since <rfc3339>`, `--until <rfc3339>`, `--cursor <c>`, `--limit <n>` | `GET /v1/admin/audit-log` | `admin_audit_log_list` | `admin:server` |
 
 ---
 
-### 4.13 `mcp` & `completions` — MCP `stdio` Bridge, Inspection & Shell Completions
+### 4.14 `mcp` & `completions` — MCP `stdio` Bridge, Inspection & Shell Completions
 
 | Command | Arguments & Key Flags | Transport / Endpoint | Behavior & Output |
 | :--- | :--- | :--- | :--- |
@@ -602,15 +655,42 @@ Bridge a local `stdio`-only MCP host directly to a remote OAuth/PAT-protected `r
 }
 ```
 
+#### 7. Concurrent Multiuser Editing (`note patch`, `note edit --merge crdt` & `collab watch` NDJSON Pipeline)
+Edit a note while human collaborators are actively typing in desktop/Android windows—zero clobbered keystrokes, live presence visibility, and NDJSON observation:
+
+```sh
+set -euo pipefail
+
+# 1. Check live editors and publish brief CLI presence
+rustidian-cli --profile work collab status Projects/Roadmap.md
+rustidian-cli --profile work collab presence set \
+  --path Projects/Roadmap.md --mode editing --ttl 30
+
+# 2. Apply a surgical CRDT-merged edit without clobbering active human collaborators
+rev=$(rustidian-cli --profile work note read Projects/Roadmap.md --metadata-only --json | jq -r '.revision')
+rustidian-cli --profile work note patch Projects/Roadmap.md \
+  --base-revision "$rev" \
+  --edit '0:0:<!-- reviewed -->\n' \
+  --origin-hint "cli:ci-reviewer"
+
+# Or interactively edit in $VISUAL / $EDITOR with automatic 3-way CRDT merge on save:
+rustidian-cli --profile work note edit Projects/Roadmap.md --merge crdt
+
+# 3. Stream live collaborative frames (rustidian.collab.v1) as NDJSON into jq
+rustidian-cli --profile work collab watch Projects/Roadmap.md --format ndjson \
+  --event doc_update --event awareness_state --event doc_relocated \
+  | jq -r --unbuffered '[.type, (.origin // .doc_id // ""), (.path // "")] | @tsv'
+```
+
 ### 5.2 CLI Conformance & Verification Strategy
 
 `crates/rustidian-cli` is verified by a shared black-box CLI conformance test suite (`crates/rustidian-cli/tests/conformance.rs`) that executes the **exact same command matrix** against disposable copies of `demo-vault/` across all three backends:
 
 | Conformance Matrix Target | Setup | Assertions Verified |
 | :--- | :--- | :--- |
-| **Target A: Local Embedded** | `rustidian-cli --local <tmp_demo_vault>` | Byte-exact Markdown round-trip (`\r\n` & `\n`, trailing-newline preservation, no BOM/frontmatter churn), CAS `412` → exit `6`, `--on-conflict copy\|overwrite`, surgical `note prop set/rm`, `entry rename --update-links plan\|yes`, `entry trash` + `trash restore`, `search query`, `search dataview`, `graph global\|local\|facets`, `daily`/`periodic`/`unique`/`random`/`template`, `recovery` diff & restore, `bookmark`/`workspace`/`prefs`, clean exit `7` on `admin`/`account` commands. |
-| **Target B: Local Daemon (`auth_mode=none`)** | Ephemeral `rustidian-server` on loopback HTTP and UDS (`0600`) | **100% stdout, JSON schema, and exit code parity** with Target A on every shared command, plus `vault watch` SSE event delivery and `Last-Event-ID` resume. |
-| **Target C: Authenticated Server (`oauth2-embedded`)** | Ephemeral `rustidian-server` with OAuth 2.1, `owner`/`admin`/`member`/`viewer` users, and scoped PATs | `401` → exit `3`, `403` (`forbidden` & `insufficient_scope`) → exit `4`, `account` self-service CRUD (PAT creation/revocation, sessions, consents), `admin` user/grant/invite/client/audit workflows, PAT vault-allowlist isolation, and `mcp serve --stdio` JSON-RPC 2.0 framing (verifying `stdout` contains strictly valid JSON-RPC lines, zero log leakage, and dynamic `admin_*` tool visibility). |
+| **Target A: Local Embedded** | `rustidian-cli --local <tmp_demo_vault>` | Byte-exact Markdown round-trip (`\r\n` & `\n`, trailing-newline preservation, no BOM/frontmatter churn), CAS `412` → exit `6`, `--on-conflict copy\|overwrite`, `note patch` atomic CAS application, surgical `note prop set/rm`, `entry rename --update-links plan\|yes`, `entry trash` + `trash restore`, `search query`, `search dataview`, `graph global\|local\|facets`, `daily`/`periodic`/`unique`/`random`/`template`, `recovery` diff & restore, `bookmark`/`workspace`/`prefs`, clean exit `7` (`capability_unsupported` / `auth_disabled`) on `admin`, `account`, `collab`, `lock`, and `note edit --merge crdt` (verifying zero CRDT overhead in Mode 1). |
+| **Target B: Local Daemon (`auth_mode=none`)** | Ephemeral `rustidian-server` on loopback HTTP and UDS (`0600`) | **100% stdout, JSON schema, and exit code parity** with Target A on every shared command, plus `vault watch` SSE delivery (including `collab.*` and `lock.changed`) with `Last-Event-ID` resume; live multiuser `note patch` (`--edit`, `--edits-json`, `--three-way`) and `note edit --merge crdt` merging cleanly into active CRDT rooms without clobbering concurrent edits; `collab sessions`/`status`/`sync`/`flush --capture-recovery`/`watch` (`rustidian.collab.v1` observer NDJSON stream); `collab presence get/set`; `lock acquire`/`list`/`release` (`423 locked` → exit `6`, `--lock-id` `X-Rustidian-Lock-Id` pass-through); and `vault-settings set --collab-*`. |
+| **Target C: Authenticated Server (`oauth2-embedded`)** | Ephemeral `rustidian-server` with OAuth 2.1, `owner`/`admin`/`member`/`viewer` users, and scoped PATs | `401` → exit `3`, `403` (`forbidden` & `insufficient_scope`) → exit `4`, `412` (`revision_mismatch`) surfacing `active_collab_session` + `active_editors_count` hints on `stderr`, `409` (`collab_limit_reached`) → exit `6`, `423` (`locked`) → exit `6` + admin `lock release --force`, `viewer` denied write-mode `note patch` / `collab flush` / `lock acquire` → exit `4`, `account` self-service CRUD (PAT creation/revocation, sessions, consents), `admin` user/grant/invite/client/collab (`admin collab list` & `admin collab disconnect` requiring `admin:server`)/audit workflows, PAT vault-allowlist isolation, and `mcp serve --stdio` JSON-RPC 2.0 framing (verifying `stdout` contains strictly valid JSON-RPC lines, zero log leakage, and dynamic `admin_*` tool visibility across all 120 MCP tools). |
 
 #### Cheap-First Verification Gates (per `AGENTS.md`)
 1. **Local lint & format**: `cargo fmt --check` and `cargo clippy -p rustidian-cli --all-targets`.
