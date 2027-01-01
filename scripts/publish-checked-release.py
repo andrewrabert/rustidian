@@ -79,7 +79,7 @@ def main():
     binary = bundle / "rustidian"
     assert digest(binary) == info["binary_sha256"]
     plugin_assets = []
-    for name in ("agent", "drawing", "dictation", "read-aloud"):
+    for name in ("agent", "drawing"):
         directory = bundle / "plugins" / name
         manifest = json.loads((directory / "plugin.json").read_text())
         assert manifest["id"] == name and manifest["executable"] == f"rustidian-{name}-plugin"

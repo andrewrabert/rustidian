@@ -68,7 +68,7 @@ For example, add `cssclasses: [journal]` to the frontmatter of a note. These rul
 ```
 
 - The note supports `.theme-light`, `.theme-dark`, `.markdown-reading-view`, `.markdown-rendered`, `.inline-title`, `.callout`, `.task-list-item` and other [reading styles](../../../src/css_reader/base.css). Selectors that depend on Obsidian’s workspace, plugins or editor internals have no corresponding elements. The editor and surrounding controls stay native.
-- Full CSS uses a separate headless browser process with a temporary profile. It looks for a standard installation of Chrome, Chromium or Brave. It uses more memory than the native view. If the renderer is unavailable, you can continue in the native reader. Find, read-aloud playback and Markdown files larger than 2 MiB use the native view.
+- Full CSS uses a separate headless browser process with a temporary profile. It looks for a standard installation of Chrome, Chromium or Brave. It uses more memory than the native view. If the renderer is unavailable, you can continue in the native reader. Find and Markdown files larger than 2 MiB use the native view.
 - Use trusted stylesheets. A theme can hide or reposition content inside a note. The reader blocks remote resources and local file URLs. Use installed fonts or embed font data in the stylesheet. Raw HTML and math appear as text, images show their descriptions and external links are inactive. Turn off the switch to restore the native reader for media, diagrams or other native features.
 - The editor accepts up to 512 KiB. Invalid native color values produce a warning if other rules can still apply. A rejected edit leaves the last saved file intact.
 

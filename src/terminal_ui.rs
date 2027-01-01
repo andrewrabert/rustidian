@@ -875,7 +875,7 @@ impl Panel {
                 let message = if let Some(error) = &self.chats[active].start_error {
                     error.clone()
                 } else if self.installed.is_empty() {
-                    "No agent CLI found. Notes, editing, drawing, read aloud and dictation still work. Install Elpis, Codex or Claude, then open a new chat.".to_owned()
+                    "No agent CLI found. Notes, editing and drawing still work. Install Elpis, Codex or Claude, then open a new chat.".to_owned()
                 } else if current.is_none() {
                     "Choose an installed agent to begin.".to_owned()
                 } else {

@@ -55,7 +55,7 @@ fn serve() -> Result<(), String> {
                 ui.disable();
             }
             excalidraw_ui::show(ui, &mut document, &frame.vault, state);
-            notices::show(ui.ctx(), ui.max_rect(), None);
+            notices::show(ui.ctx(), ui.max_rect());
         });
         let meshes = context
             .tessellate(rendered.shapes, rendered.pixels_per_point)

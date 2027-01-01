@@ -1368,24 +1368,7 @@ fn render(
         }
         let area = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
         if !embedded {
-            let speech = ui
-                .ctx()
-                .data_mut(|data| data.remove_temp::<Arc<Speech>>(document_id.with("read-aloud")))
-                .unwrap_or_default();
-            let mut read = speech.requested();
-            reading_menu(
-                ui,
-                area,
-                menu,
-                &parsed.blocks,
-                &mut select_all,
-                &speech,
-                &mut read,
-            );
-            read_selection(ui, area, document_id, select_all, &speech, &mut read);
-            if let Some(text) = read {
-                crate::read_aloud_service::speak(ui.ctx(), rustidian::speech_text::chunks(&text));
-            }
+            reading_menu(ui, area, menu, &parsed.blocks, &mut select_all);
         }
         if select_all {
             ui.painter()
@@ -1431,8 +1414,6 @@ fn reading_menu(
     menu: egui::Id,
     blocks: &[Block],
     select_all: &mut bool,
-    speech: &Speech,
-    read: &mut Option<String>,
 ) {
     use crate::editor_ui::{MenuArea, menu_target, take_menu_click};
     menu_target(ui, area, MenuArea::Reading);
@@ -1473,103 +1454,10 @@ fn reading_menu(
             clear_label_selection(ui.ctx());
             ui.close();
         }
-        ui.separator();
-        // The selection widened to whole sentences, everything shown under Select all, else
-        // the whole note as shown.
-        let aloud = ui.button(if selected {
-            "Read selection aloud"
-        } else {
-            "Read note aloud"
-        });
-        crate::ui_probe::record(ui.ctx(), "reading-menu:Read aloud", aloud.rect);
-        if aloud.clicked() {
-            let all = speech.all();
-            *read = Some(match crate::read_aloud_service::selection(ui.ctx()) {
-                Some(selected) if !*select_all => rustidian::speech_text::snap(&all, &selected),
-                _ => all,
-            });
-            ui.close();
-        }
-        if crate::read_aloud_service::status().active {
-            let stop = ui.button("Stop reading");
-            crate::ui_probe::record(ui.ctx(), "reading-menu:Stop reading", stop.rect);
-            if stop.clicked() {
-                crate::read_aloud_service::stop(ui.ctx());
-                ui.close();
-            }
-        }
     });
     if let Some(shown) = shown {
         crate::ui_probe::record(ui.ctx(), "reading-menu", shown.response.rect);
     }
-}
-
-/// A speaker beside a text selection, where the drag ended; pressing it reads the selection,
-/// widened to whole sentences. Under Select all it sits at the top of the note.
-fn read_selection(
-    ui: &mut egui::Ui,
-    area: egui::Rect,
-    document_id: egui::Id,
-    select_all: bool,
-    speech: &Speech,
-    read: &mut Option<String>,
-) {
-    let release = document_id.with("read-aloud-release");
-    let shown = document_id.with("read-aloud-shown");
-    if let Some(pos) = ui.input(|input| {
-        input
-            .pointer
-            .any_released()
-            .then(|| input.pointer.latest_pos())
-            .flatten()
-    }) && area.contains(pos)
-    {
-        ui.ctx().data_mut(|data| data.insert_temp(release, pos));
-    }
-    // A press clears the selection in this pass, so use the text saved when the speaker was drawn.
-    if let Some(text) = crate::read_aloud_service::selection_speaker_pressed(
-        ui,
-        shown,
-        document_id.with("read-aloud-selection"),
-    ) {
-        *read = Some(text);
-        return;
-    }
-    let all = speech.all();
-    let (anchor, text) = match crate::read_aloud_service::selection(ui.ctx()) {
-        _ if select_all => (
-            Some(egui::pos2(
-                area.right() - 40.0,
-                ui.clip_rect().top().max(area.top()) + 8.0,
-            )),
-            all.clone(),
-        ),
-        Some(selected) => (
-            ui.ctx()
-                .data(|data| data.get_temp::<egui::Pos2>(release))
-                .map(|pos| pos + egui::vec2(10.0, 6.0)),
-            rustidian::speech_text::snap(&all, &selected),
-        ),
-        None => (None, String::new()),
-    };
-    let clip = ui.clip_rect();
-    let rect = crate::read_aloud_service::floating_button_rect(clip, anchor);
-    let Some(rect) = rect else {
-        ui.ctx()
-            .data_mut(|data| data.remove::<(egui::Rect, String)>(shown));
-        return;
-    };
-    let text = if anchor.is_none() { all } else { text };
-    crate::ui_probe::record(ui.ctx(), "read-aloud-selection", rect);
-    crate::read_aloud_service::floating_speaker_button(
-        ui,
-        rect,
-        clip,
-        document_id.with("read-aloud-selection"),
-        "Read aloud",
-    );
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(shown, (rect, text)));
 }
 
 /// Consume exactly Ctrl+A, leaving Ctrl+Shift+A to the agent shortcut.
@@ -1719,15 +1607,6 @@ fn show_blocks(
         .data_mut(|d| d.remove_temp::<bool>(document_id.with("step-heading")));
     let mut target = None;
     let mut folded_level = None;
-    let mut speech = Speech::default();
-    let heard = embedding.is_none().then(|| {
-        crate::read_aloud_service::heard_block(ui, document_id, blocks.len(), || {
-            blocks
-                .iter()
-                .map(|block| block.parts.iter().map(|part| part.text.as_str()).collect())
-                .collect()
-        })
-    });
     for (index, block) in blocks.iter().enumerate() {
         let ordinal = block.ordinal;
         let table_index = block.ordinal;
@@ -2286,88 +2165,12 @@ fn show_blocks(
             );
         }
         crate::ui_probe::record(ui.ctx(), format!("reading-block:{index}"), response.rect);
-        if heard == Some(Some(index)) {
-            crate::read_aloud_service::mark_heard_in(ui, &galley, response.rect.min);
-        }
         if crate::ui_probe::enabled() {
             crate::ui_probe::record(
                 ui.ctx(),
                 format!("reading-text:{}", galley.job.text.trim()),
                 response.rect,
             );
-        }
-        if embedding.is_none() {
-            let text: String = block.parts.iter().map(|part| part.text.as_str()).collect();
-            if !text.trim().is_empty() {
-                // A speaker in the margin while the pointer is on the block: a paragraph reads
-                // itself, a heading its section (folded parts stay silent).
-                let row = galley.rows.first().map_or(18.0, |row| row.height());
-                let clip = ui.clip_rect();
-                let x = if let Some(checkbox) = task_checkbox {
-                    if checkbox.left() - 25.0 >= clip.left() {
-                        checkbox.left() - 16.0
-                    } else {
-                        let first_width = galley.rows.first().map_or(0.0, |row| row.size.x);
-                        (response.rect.left() + first_width + 14.0).min(clip.right() - 12.0)
-                    }
-                } else if block.heading > 0 {
-                    if response.rect.left() - 44.0 >= clip.left() {
-                        response.rect.left() - 34.0
-                    } else {
-                        let first_width = galley.rows.first().map_or(0.0, |row| row.size.x);
-                        (response.rect.left() + first_width + 14.0).min(clip.right() - 12.0)
-                    }
-                } else if response.rect.left() - 25.0 >= clip.left() {
-                    response.rect.left() - 16.0
-                } else {
-                    let first_width = galley.rows.first().map_or(0.0, |row| row.size.x);
-                    (response.rect.left() + first_width + 14.0).min(clip.right() - 12.0)
-                };
-                let rect = egui::Rect::from_center_size(
-                    egui::pos2(x, response.rect.top() + row / 2.0),
-                    egui::vec2(18.0, 18.0),
-                );
-                // A speaker never covers text: when neither the gutter nor the
-                // end of the first row has room, a packed paragraph shows none.
-                let first_width = galley.rows.first().map_or(0.0, |row| row.size.x);
-                let text_start = task_checkbox.map_or(response.rect.left(), |checkbox| {
-                    checkbox.left().min(response.rect.left())
-                });
-                let covers_text =
-                    rect.left() < response.rect.left() + first_width && rect.right() > text_start;
-                let pressing = ui.input(|input| input.pointer.primary_pressed());
-                if !crate::read_aloud::text_speakers_hidden()
-                    && !covers_text
-                    && ui.rect_contains_pointer(
-                        response.rect.union(rect).expand2(egui::vec2(6.0, 2.0)),
-                    )
-                    && (pressing || !ui.input(|input| input.pointer.any_down()))
-                {
-                    crate::ui_probe::record(ui.ctx(), format!("read-aloud-block:{index}"), rect);
-                    let hint = if block.heading > 0 {
-                        "Read this section aloud"
-                    } else {
-                        "Read this paragraph aloud"
-                    };
-                    if crate::read_aloud_service::speaker_button(
-                        ui,
-                        rect,
-                        document_id.with(("read-aloud-block", index)),
-                        hint,
-                    ) {
-                        speech.request = Some(index);
-                    }
-                }
-                // A folded section is silent, its heading included.
-                let folded = headings[index].is_some_and(|id| {
-                    ui.ctx()
-                        .data(|data| data.get_temp::<bool>(id))
-                        .unwrap_or(false)
-                });
-                if !folded {
-                    speech.spoken.push((index, block.heading, text));
-                }
-            }
         }
         if let Some(id) = headings[index] {
             let mut collapsed = ui
@@ -2492,55 +2295,10 @@ fn show_blocks(
             16.0
         });
     }
-    if embedding.is_none() {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(document_id.with("read-aloud"), Arc::new(speech)));
-    }
     if let Some(rect) = target {
         ui.scroll_to_rect(rect, Some(egui::Align::Min));
     }
     clicked
-}
-
-/// What read aloud can say on this pass: each shown text block (index, heading level, text),
-/// and the block whose margin speaker was pressed.
-#[derive(Default)]
-struct Speech {
-    spoken: Vec<(usize, u8, String)>,
-    request: Option<usize>,
-}
-
-impl Speech {
-    /// Everything shown, one block per line; folded sections are not shown, so not said.
-    fn all(&self) -> String {
-        self.spoken
-            .iter()
-            .map(|(_, _, text)| text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// The pressed block: a paragraph alone, or a heading with its section.
-    fn requested(&self) -> Option<String> {
-        let index = self.request?;
-        let start = self.spoken.iter().position(|(at, _, _)| *at == index)?;
-        let level = self.spoken[start].1;
-        let end = if level == 0 {
-            start + 1
-        } else {
-            self.spoken[start + 1..]
-                .iter()
-                .position(|(_, heading, _)| *heading > 0 && *heading <= level)
-                .map_or(self.spoken.len(), |offset| start + 1 + offset)
-        };
-        Some(
-            self.spoken[start..end]
-                .iter()
-                .map(|(_, _, text)| text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    }
 }
 
 fn inline_format(

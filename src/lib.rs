@@ -33,7 +33,6 @@ pub mod search;
 pub mod shared_behavior;
 #[cfg(feature = "sidebar-sdk")]
 pub mod sidebar;
-pub mod speech_text;
 pub mod structure;
 pub mod tab;
 pub mod tables;
@@ -41,7 +40,6 @@ pub mod terminal;
 pub mod url_scheme;
 pub mod vault;
 pub mod vaults;
-pub mod voice_account;
 pub mod watcher;
 pub mod workspaces;
 

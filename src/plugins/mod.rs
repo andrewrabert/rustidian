@@ -6,9 +6,7 @@
 //! Removing a plugin removes every capability it contributed; `unload` is the
 //! feature's place to stop external work before that happens.
 mod agent;
-mod dictation;
 mod drawing;
-mod read_aloud;
 mod sidebar;
 
 use crate::theme;
@@ -18,9 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub use agent::AgentPlugin;
 pub use agent::focus_id as agent_focus_id;
-pub use dictation::DictationPlugin;
 pub use drawing::DrawingPlugin;
-pub use read_aloud::ReadAloudPlugin;
 
 /// Static built-in plugin catalog entry. Built-in versions move with the app,
 /// so installing one always installs the latest version shipped by Rustidian.
@@ -32,23 +28,11 @@ pub struct PluginInfo {
     pub version: &'static str,
 }
 
-pub const BUILT_IN_PLUGINS: [PluginInfo; 4] = [
+pub const BUILT_IN_PLUGINS: [PluginInfo; 2] = [
     PluginInfo {
         id: "drawing",
         name: "Drawboard",
         description: "Open and edit Excalidraw drawings inside the vault.",
-        version: env!("CARGO_PKG_VERSION"),
-    },
-    PluginInfo {
-        id: "read-aloud",
-        name: "Read aloud",
-        description: "Read notes aloud with local or connected voices.",
-        version: env!("CARGO_PKG_VERSION"),
-    },
-    PluginInfo {
-        id: "dictation",
-        name: "Speech to text",
-        description: "Type into the editor with speech dictation.",
         version: env!("CARGO_PKG_VERSION"),
     },
     PluginInfo {
@@ -74,8 +58,6 @@ pub fn catalog() -> impl Iterator<Item = PluginInfo> {
 pub fn built_in_plugin(id: &str) -> Option<Box<dyn Plugin>> {
     match id {
         "drawing" => Some(Box::new(DrawingPlugin::default())),
-        "read-aloud" => Some(Box::new(ReadAloudPlugin::default())),
-        "dictation" => Some(Box::new(DictationPlugin::default())),
         "agent" => Some(Box::new(AgentPlugin::default())),
         id if id == SIDEBAR.id => Some(Box::new(sidebar::Sidebar::default())),
         _ => None,
@@ -447,15 +429,15 @@ mod tests {
     fn built_in_reinsertion_restores_catalog_order() {
         let _lifecycle = crate::plugins::lifecycle_test_lock();
         let mut host = PluginHost::built_in(&[SIDEBAR.id.into()], &[]).unwrap();
-        assert!(host.unload("read-aloud"));
-        let plugin = built_in_plugin("read-aloud").unwrap();
+        assert!(host.unload("drawing"));
+        let plugin = built_in_plugin("drawing").unwrap();
         host.load_built_in(plugin).unwrap();
         let ids = host
             .plugins
             .iter()
             .map(|plugin| plugin.id())
             .collect::<Vec<_>>();
-        assert_eq!(ids, vec!["drawing", "read-aloud", "dictation", "agent"]);
+        assert_eq!(ids, vec!["drawing", "agent"]);
     }
 
     #[test]

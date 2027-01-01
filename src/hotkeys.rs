@@ -163,13 +163,7 @@ pub(super) fn edit(ui: &mut egui::Ui, command: &Command) {
     }
 }
 
-fn assign(
-    ctx: &egui::Context,
-    default: &str,
-    m: egui::Modifiers,
-    key: Key,
-    voice: &str,
-) -> Result<(), String> {
+fn assign(ctx: &egui::Context, default: &str, m: egui::Modifiers, key: Key) -> Result<(), String> {
     let macos = cfg!(target_os = "macos");
     let mut map = bindings(ctx);
     let value = name(m, key);
@@ -200,7 +194,6 @@ fn assign(
         .iter()
         .any(|c| c.shortcut != default && chord_matches(m, key, c.shortcut, macos))
         || map.iter().any(|(k, v)| k != default && v == &value)
-        || chord_matches(m, key, voice, macos)
         || [
             "Ctrl+Alt+Up",
             "Ctrl+Alt+Down",
@@ -248,7 +241,7 @@ fn assign(
     theme::preferences::write(ctx, "hotkeys", map).map_err(|e| e.to_string())
 }
 
-pub(super) fn capture(ctx: &egui::Context, active: bool, voice: &str) -> bool {
+pub(super) fn capture(ctx: &egui::Context, active: bool) -> bool {
     let Some(default) = ctx.data(|d| d.get_temp::<String>(capture_id())) else {
         return false;
     };
@@ -295,7 +288,7 @@ pub(super) fn capture(ctx: &egui::Context, active: bool, voice: &str) -> bool {
         let error = if key == Key::Escape {
             None
         } else {
-            assign(ctx, &default, m, key, voice).err()
+            assign(ctx, &default, m, key).err()
         };
         ctx.data_mut(|d| {
             if let Some(error) = error {

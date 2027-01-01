@@ -9,7 +9,6 @@ use std::{
 };
 
 const ERROR_LIFETIME: Duration = Duration::from_secs(6);
-const ACTION_LIFETIME: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
 struct Notice {
@@ -80,16 +79,9 @@ pub fn once(ctx: &egui::Context, key: impl Hash + std::fmt::Debug, message: impl
     }
 }
 
-#[derive(Default)]
-pub struct Action {
-    pub hosted: bool,
-    pub setup: bool,
-    pub voice: bool,
-}
-
 /// Draw after dialogs so their backdrop cannot hide the status warning. The
 /// entire area is clipped to the strip, including at narrow window widths.
-pub fn show(ctx: &egui::Context, rect: egui::Rect, fallback: Option<(&str, &str)>) -> Action {
+pub fn show(ctx: &egui::Context, rect: egui::Rect) {
     let rect = rect.intersect(ctx.content_rect());
     // A pointer left over the strip must not keep a warning alive.
     let current = ctx.data_mut(|data| {
@@ -99,22 +91,9 @@ pub fn show(ctx: &egui::Context, rect: egui::Rect, fallback: Option<(&str, &str)
         }
         state.current.clone()
     });
-    let mut action = Action::default();
-    let Some(notice) = current else { return action };
-    let fallback = fallback.filter(|(message, _)| *message == notice.message);
-    action.voice = fallback.is_some();
-    if fallback.is_some() {
-        ctx.data_mut(|data| {
-            let state = data.get_temp_mut_or_default::<State>(state_id());
-            if let Some(current) = &mut state.current
-                && current.remaining == ERROR_LIFETIME
-            {
-                current.remaining = ACTION_LIFETIME;
-            }
-        });
-    }
+    let Some(notice) = current else { return };
     if rect.width() < 36.0 {
-        return action;
+        return;
     }
     let mut dismiss = false;
     let shown = egui::Area::new(egui::Id::unique("status-warning"))
@@ -131,9 +110,8 @@ pub fn show(ctx: &egui::Context, rect: egui::Rect, fallback: Option<(&str, &str)
                     theme::icon_image(theme::Icon::CalloutWarning, ui.visuals().warn_fg_color)
                         .fit_to_exact_size(egui::vec2(12.0, 12.0)),
                 );
-                // Leave space for the close button and optional voice actions.
-                let actions_width = if fallback.is_some() { 150.0 } else { 24.0 };
-                let width = (rect.width() - actions_width - 24.0).clamp(12.0, 460.0);
+                // Leave space for the close button.
+                let width = (rect.width() - 48.0).clamp(12.0, 460.0);
                 let line = notice.message.lines().next().unwrap_or_default();
                 let label = ui
                     .add_sized(
@@ -149,20 +127,6 @@ pub fn show(ctx: &egui::Context, rect: egui::Rect, fallback: Option<(&str, &str)
                     format!("error-message:{}", notice.message),
                     label.rect.intersect(rect),
                 );
-                if let Some((_, setup)) = fallback {
-                    let hosted = ui
-                        .small_button("OpenRouter")
-                        .on_hover_text("Use OpenRouter (paid)");
-                    ui_probe::record(
-                        ctx,
-                        "voice-fallback-use-openrouter",
-                        hosted.rect.intersect(rect),
-                    );
-                    action.hosted = hosted.clicked();
-                    let setup = ui.small_button("Set up").on_hover_text(setup);
-                    ui_probe::record(ctx, "voice-fallback-setup", setup.rect.intersect(rect));
-                    action.setup = setup.clicked();
-                }
                 let close = ui
                     .add_sized(
                         egui::Vec2::splat(18.0),
@@ -180,7 +144,7 @@ pub fn show(ctx: &egui::Context, rect: egui::Rect, fallback: Option<(&str, &str)
     ui_probe::record(ctx, "error-strip", shown.response.rect);
     let repaint = ctx.data_mut(|data| {
         let state = data.get_temp_mut_or_default::<State>(state_id());
-        if dismiss || action.hosted || action.setup {
+        if dismiss {
             state.current = None;
             Some(Duration::ZERO)
         } else {
@@ -190,5 +154,4 @@ pub fn show(ctx: &egui::Context, rect: egui::Rect, fallback: Option<(&str, &str)
     if let Some(after) = repaint {
         ctx.request_repaint_after(after);
     }
-    action
 }

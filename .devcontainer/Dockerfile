@@ -14,7 +14,6 @@ RUN apt-get update \
         git \
         libegl1-mesa-dev \
         libgl1-mesa-dri \
-        libsonic0 \
         libwayland-dev \
         libx11-dev \
         libxcursor-dev \

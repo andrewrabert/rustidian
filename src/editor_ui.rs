@@ -1284,20 +1284,6 @@ fn consume_action(ui: &egui::Ui, modifiers: egui::Modifiers, keys: &[Key]) -> bo
 }
 
 impl Editor {
-    pub fn selected_text(&self, tab: &Tab) -> Option<String> {
-        let (_, range) = self.selection.filter(|(owner, range)| {
-            *owner == tab.id() && range.primary.index != range.secondary.index
-        })?;
-        let range = range.as_sorted_char_range();
-        Some(
-            tab.document
-                .text
-                .chars()
-                .skip(range.start.0)
-                .take(range.end.0 - range.start.0)
-                .collect(),
-        )
-    }
     pub fn raw_input(
         &mut self,
         ctx: &egui::Context,
@@ -1368,32 +1354,10 @@ impl Editor {
             .map(|(_, range)| range)
     }
 
-    pub fn dictation_selection(&self, tab: &Tab) -> Option<CCursorRange> {
+    pub fn cursor_selection(&self, tab: &Tab) -> Option<CCursorRange> {
         self.selection
             .filter(|(id, _)| *id == tab.id())
             .map(|(_, range)| range)
-    }
-
-    pub fn caret_at_end(&mut self, tab: &Tab) -> CCursorRange {
-        let range = CCursorRange::one(CCursor::new(tab.document.text.chars().count()));
-        self.selection = Some((tab.id(), range));
-        self.jump = Some(range.primary.index.0);
-        self.focus = true;
-        range
-    }
-
-    pub fn insert_dictation(&mut self, tab: &Tab, text: String, selection: CCursorRange) {
-        self.pending_edit = Some(PendingEdit {
-            tab: tab.id(),
-            path: tab.document.path.clone(),
-            source: tab.document.text.clone(),
-            operation: Edit::Insert {
-                text,
-                caret_back: 0,
-            },
-            selection: Some(selection),
-        });
-        self.focus = true;
     }
 
     pub fn insert_text(&mut self, tab: &Tab, text: String) {
@@ -1537,14 +1501,6 @@ impl Editor {
                 CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end)),
             );
             self.focus = true;
-            done = true;
-        }
-        ui.separator();
-        if item(ui, "Read aloud", "Ctrl+Shift+R", selected.is_some())
-            && let Some(text) = &selected
-        {
-            let text = rustidian::speech_text::snap(&tab.document.text, text);
-            crate::read_aloud_service::speak(ui.ctx(), rustidian::speech_text::chunks(&text));
             done = true;
         }
         ui.separator();
@@ -2820,7 +2776,6 @@ impl Editor {
         }
         cp.at(2175);
         crate::ui_probe::record(ui.ctx(), "editor", output.response.rect);
-        editor_speakers(ui, &output, id, &tab.document.text, &images);
         cp.at(2176);
         if crate::ui_probe::enabled() {
             crate::ui_probe::metric(
@@ -3298,13 +3253,6 @@ impl Editor {
                 .translate(output.galley_pos.to_vec2());
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
         }
-        crate::read_aloud_service::mark_heard(
-            ui,
-            id,
-            &tab.document.text,
-            &output.galley,
-            output.galley_pos,
-        );
         if crate::ui_probe::enabled()
             && let Some(range) = &selected_match
         {
@@ -4291,268 +4239,6 @@ fn paint_image_selection(
     ui.painter().set(shape, egui::Shape::Vec(shapes));
 }
 
-#[derive(Clone)]
-struct SpeechBlock {
-    index: usize,
-    heading: u8,
-    range: std::ops::Range<usize>,
-    section_end: usize,
-    start: usize,
-    end: usize,
-}
-
-fn collect_speech_blocks(source: &str) -> Vec<SpeechBlock> {
-    let mut raw: Vec<(u8, std::ops::Range<usize>)> = Vec::new();
-    let mut item_stack: Vec<(std::ops::Range<usize>, bool, Option<usize>)> = Vec::new();
-    for (event, range) in pulldown_cmark::Parser::new(source).into_offset_iter() {
-        match event {
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Heading { level, .. }) => {
-                if let Some(item) = item_stack.last_mut() {
-                    item.1 = true;
-                }
-                let heading = match level {
-                    pulldown_cmark::HeadingLevel::H1 => 1,
-                    pulldown_cmark::HeadingLevel::H2 => 2,
-                    pulldown_cmark::HeadingLevel::H3 => 3,
-                    pulldown_cmark::HeadingLevel::H4 => 4,
-                    pulldown_cmark::HeadingLevel::H5 => 5,
-                    pulldown_cmark::HeadingLevel::H6 => 6,
-                };
-                raw.push((heading, range));
-            }
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Paragraph) => {
-                if let Some(item) = item_stack.last_mut() {
-                    item.1 = true;
-                }
-                raw.push((0, range));
-            }
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Item) => {
-                item_stack.push((range, false, None));
-            }
-            pulldown_cmark::Event::Start(
-                pulldown_cmark::Tag::List(_)
-                | pulldown_cmark::Tag::BlockQuote(_)
-                | pulldown_cmark::Tag::CodeBlock(_),
-            ) => {
-                if let Some(item) = item_stack.last_mut()
-                    && item.2.is_none()
-                {
-                    item.2 = Some(range.start);
-                }
-            }
-            pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Item) => {
-                if let Some((item_range, has_para, first_nested)) = item_stack.pop()
-                    && !has_para
-                {
-                    let end =
-                        first_nested.map_or(item_range.end, |nested| nested.min(item_range.end));
-                    if item_range.start < end && !source[item_range.start..end].trim().is_empty() {
-                        raw.push((0, item_range.start..end));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    raw.sort_by_key(|(_, range)| range.start);
-
-    let mut byte = 0;
-    let mut chars = 0;
-    let mut blocks: Vec<SpeechBlock> = Vec::with_capacity(raw.len());
-    for (index, (heading, mut range)) in raw.into_iter().enumerate() {
-        while range.end > range.start && matches!(source.as_bytes()[range.end - 1], b'\n' | b'\r') {
-            range.end -= 1;
-        }
-        chars += source[byte..range.start].chars().count();
-        let start = chars;
-        chars += source[range.start..range.end].chars().count();
-        byte = range.end;
-        blocks.push(SpeechBlock {
-            index,
-            heading,
-            range,
-            section_end: source.len(),
-            start,
-            end: chars,
-        });
-    }
-    for i in 0..blocks.len() {
-        let heading = blocks[i].heading;
-        blocks[i].section_end = if heading == 0 {
-            blocks[i].range.end
-        } else {
-            blocks[i + 1..]
-                .iter()
-                .find(|later| later.heading > 0 && later.heading <= heading)
-                .map_or(source.len(), |later| later.range.start)
-        };
-    }
-    blocks
-}
-
-/// Show speakers for the selection, headings (sections), paragraphs and tight list items beneath the pointer.
-fn editor_speakers(
-    ui: &mut egui::Ui,
-    output: &egui::text_edit::TextEditOutput,
-    id: egui::Id,
-    source: &str,
-    images: &[LiveImage],
-) {
-    let shown = id.with("editor-read-aloud-shown");
-    let pressed = ui.input(|input| {
-        input
-            .pointer
-            .primary_pressed()
-            .then(|| input.pointer.interact_pos())
-            .flatten()
-    });
-    if let Some(text) = crate::read_aloud_service::selection_speaker_pressed(
-        ui,
-        shown,
-        id.with("read-aloud-selection"),
-    ) {
-        crate::read_aloud_service::speak(ui.ctx(), rustidian::speech_text::chunks(&text));
-        return;
-    }
-    let clip = ui.clip_rect();
-    let (anchor, text) = if output.response.has_focus()
-        && let Some(range) = output.cursor_range
-        && !range.is_empty()
-        && !ui.input(|input| input.pointer.any_down())
-    {
-        let sorted = range.as_sorted_char_range();
-        let selected: String = source
-            .chars()
-            .skip(sorted.start.0)
-            .take(sorted.end.0 - sorted.start.0)
-            .collect();
-        let text = rustidian::speech_text::snap(source, &selected);
-        let caret = output
-            .galley
-            .pos_from_cursor(range.primary)
-            .translate(output.galley_pos.to_vec2());
-        (Some(caret.right_bottom() + egui::vec2(10.0, 6.0)), text)
-    } else {
-        (None, String::new())
-    };
-    if let Some(rect) = crate::read_aloud_service::floating_button_rect(clip, anchor) {
-        let text = if anchor.is_none() {
-            source.to_owned()
-        } else {
-            text
-        };
-        crate::ui_probe::record(ui.ctx(), "read-aloud-selection", rect);
-        crate::read_aloud_service::floating_speaker_button(
-            ui,
-            rect,
-            clip,
-            id.with("read-aloud-selection"),
-            "Read aloud",
-        );
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(shown, (rect, text)));
-    } else {
-        ui.ctx()
-            .data_mut(|data| data.remove::<(egui::Rect, String)>(shown));
-    }
-
-    let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
-        return;
-    };
-    if !output
-        .response
-        .rect
-        .expand(24.0)
-        .intersect(ui.clip_rect())
-        .contains(pointer)
-    {
-        return;
-    }
-    type Blocks = (String, Vec<SpeechBlock>);
-    let cache_id = id.with("editor-speech-blocks");
-    let cached = ui
-        .ctx()
-        .data(|data| data.get_temp::<std::sync::Arc<Blocks>>(cache_id));
-    let blocks = cached.filter(|cache| cache.0 == source).unwrap_or_else(|| {
-        let cache = std::sync::Arc::new((source.to_owned(), collect_speech_blocks(source)));
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(cache_id, cache.clone()));
-        cache
-    });
-    let character = output
-        .galley
-        .cursor_from_pos(pointer - output.galley_pos)
-        .index
-        .0;
-    let clip = ui.clip_rect();
-    let nearest = blocks.1.partition_point(|block| block.end < character);
-    for block in blocks.1.iter().skip(nearest.saturating_sub(1)).take(4) {
-        let block_range = CCursorRange::two(CCursor::new(block.start), CCursor::new(block.end));
-        let rects = selection_rects(ui, output, block_range, images, source);
-        let Some(first) = rects.first().copied() else {
-            continue;
-        };
-        let block_bounds = rects.iter().copied().fold(first, egui::Rect::union);
-        crate::ui_probe::record(
-            ui.ctx(),
-            format!("editor-speech-block:{}", block.index),
-            first,
-        );
-        // The heading disclosure occupies the left gutter. A paragraph speaker
-        // takes the gutter when it fits, else the end of the first or last row,
-        // and never covers text: a packed paragraph shows no speaker.
-        let (x, y) = if block.heading > 0 {
-            (
-                (first.right() + 12.0).min(clip.right() - 12.0),
-                first.center().y,
-            )
-        } else if first.left() - 28.0 >= clip.left() {
-            (first.left() - 20.0, first.center().y)
-        } else if first.right() + 33.0 <= clip.right() {
-            (first.right() + 12.0, first.center().y)
-        } else if let Some(last) = rects
-            .last()
-            .copied()
-            .filter(|last| last != &first && last.right() + 33.0 <= clip.right())
-        {
-            (last.right() + 12.0, last.center().y)
-        } else {
-            continue;
-        };
-        let speaker = egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(18.0, 18.0));
-        if !crate::read_aloud::text_speakers_hidden()
-            && block_bounds
-                .union(speaker)
-                .expand2(egui::vec2(6.0, 2.0))
-                .contains(pointer)
-            && (pressed.is_some() || !ui.input(|input| input.pointer.any_down()))
-        {
-            crate::ui_probe::record(
-                ui.ctx(),
-                format!("read-aloud-block:{}", block.index),
-                speaker,
-            );
-            let hint = if block.heading > 0 {
-                "Read this section aloud"
-            } else {
-                "Read this paragraph aloud"
-            };
-            if crate::read_aloud_service::speaker_button(
-                ui,
-                speaker,
-                id.with(("read-aloud-block", block.index)),
-                hint,
-            ) {
-                crate::read_aloud_service::speak(
-                    ui.ctx(),
-                    rustidian::speech_text::chunks(&source[block.range.start..block.section_end]),
-                );
-            }
-            break;
-        }
-    }
-}
-
 /// The painted rectangles of `range`, row by row, in screen coordinates.
 fn selection_rects(
     ui: &egui::Ui,
@@ -5032,7 +4718,7 @@ fn layout(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn dictation_replaces_the_selected_unicode_characters() {
+    fn replace_chars_replaces_the_selected_unicode_characters() {
         let mut text = "A سلام Z".to_owned();
         super::replace_chars(&mut text, 2..6, "hello");
         assert_eq!(text, "A hello Z");
@@ -6038,31 +5724,6 @@ mod tests {
             "The selection waits a moment for the editor's focus"
         );
         assert!(!waiting[7], "The wait for the editor's focus must end");
-    }
-
-    #[test]
-    fn speech_blocks_include_headings_sections_paragraphs_and_tight_lists() {
-        let source =
-            "# Focus\n\nFirst paragraph.\n\n1. Tight one\n2. Tight two\n\n## Next\n\nTail.\n";
-        let blocks = super::collect_speech_blocks(source);
-        assert_eq!(blocks.len(), 6);
-        assert_eq!(blocks[0].heading, 1);
-        assert_eq!(blocks[0].index, 0);
-        assert_eq!(
-            &source[blocks[0].range.start..blocks[0].section_end],
-            source
-        );
-        assert_eq!(blocks[1].heading, 0);
-        assert_eq!(blocks[1].index, 1);
-        assert_eq!(&source[blocks[1].range.clone()], "First paragraph.");
-        assert_eq!(&source[blocks[2].range.clone()], "1. Tight one");
-        assert_eq!(&source[blocks[3].range.clone()], "2. Tight two");
-        assert_eq!(blocks[4].heading, 2);
-        assert_eq!(
-            &source[blocks[4].range.start..blocks[4].section_end],
-            "## Next\n\nTail.\n"
-        );
-        assert_eq!(&source[blocks[5].range.clone()], "Tail.");
     }
 
     #[test]

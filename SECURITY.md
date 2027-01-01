@@ -1,8 +1,7 @@
 # Security policy
 
-Rustidian is a local-first desktop application. Vault files, OpenRouter
-keys and local profiles are sensitive even though the project itself is
-open source.
+Rustidian is a local-first desktop application. Vault files and local
+profiles are sensitive even though the project itself is open source.
 
 ## Supported versions
 

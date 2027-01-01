@@ -1,10 +1,9 @@
 # Native feature packages
 
-Drawboard, Agent, Speech to Text and Read Aloud run in separate executables.
+Drawboard and Agent run in separate executables.
 The host owns vault files, saves, settings and the narrow UI adapters. Drawing
-and terminal surfaces cross the process boundary as native egui meshes and input;
-speech services exchange commands and playback/transcription status. These are
-native Rust packages, not Obsidian JavaScript extensions.
+and terminal surfaces cross the process boundary as native egui meshes and input.
+These are native Rust packages, not Obsidian JavaScript extensions.
 
 ## Install, update and roll back
 
@@ -44,7 +43,7 @@ and an atomic `active` version pointer. Failed activation leaves the previous
 version selected. Uninstall removes executable versions while retaining notes,
 configuration and local drawing artwork. Disable retains the installed package.
 
-The bundled features use `drawing`, `agent`, `dictation` and `read-aloud`.
+The bundled features use `drawing` and `agent`.
 The optional `sidebar` slot accepts one separately installed Rust panel.
 See [Build a Rust sidebar panel](SIDEBAR_PLUGIN.md) for the programming
 interface, example and limits. Executable packages run with your account's
@@ -56,9 +55,8 @@ permissions.
 `scripts/package-plugin.py` stages one versioned package; `package-linux.py`
 and `package-deb.py` include adjacent `plugins/` packages when present.
 The external-plugin workflow runs compilation remotely and exercises actual
-installation, rejected updates, rollback, native drawing, terminal interaction,
-online dictation and speech playback with disposable profiles and test services.
-Test speech providers do not download or run inference models.
+installation, rejected updates, rollback, native drawing and terminal interaction
+with disposable profiles.
 
 Protocol 3 transfers texture patches as losslessly compressed premultiplied RGBA,
 with a 32 MiB encoded-message limit and a 64 MiB total decoded-texture limit

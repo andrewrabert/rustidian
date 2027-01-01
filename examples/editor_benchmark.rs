@@ -53,14 +53,6 @@ mod plugin_job;
 mod preview;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
-#[path = "../src/read_aloud.rs"]
-mod read_aloud;
-#[cfg(not(test))]
-#[allow(dead_code, unused_imports)]
-#[path = "../src/read_aloud_service.rs"]
-mod read_aloud_service;
-#[cfg(not(test))]
-#[allow(dead_code, unused_imports)]
 #[path = "../src/svg_loader.rs"]
 mod svg_loader;
 #[cfg(not(test))]
@@ -77,20 +69,12 @@ mod table_layout;
 mod table_ui;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
-#[path = "../src/terminal_ui.rs"]
-mod terminal_ui;
-#[cfg(not(test))]
-#[allow(dead_code, unused_imports)]
 #[path = "../src/theme.rs"]
 mod theme;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
 #[path = "../src/ui_probe.rs"]
 mod ui_probe;
-#[cfg(not(test))]
-#[allow(dead_code, unused_imports)]
-#[path = "../src/voice_worker.rs"]
-mod voice_worker;
 
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
@@ -100,26 +84,9 @@ mod plugin_packages;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/plugin_protocol.rs"]
 mod plugin_protocol;
-#[cfg(not(test))]
-#[allow(dead_code, unused_imports)]
-#[path = "../src/plugin_rpc.rs"]
-mod plugin_rpc;
-#[cfg(not(test))]
-#[allow(dead_code, unused_imports)]
-#[path = "../src/read_aloud_wire.rs"]
-mod read_aloud_wire;
-#[cfg(not(test))]
-mod plugins {
-    pub fn agent_focus_id() -> eframe::egui::Id {
-        crate::terminal_ui::focus_id()
-    }
-}
 
 #[cfg(not(test))]
 fn main() {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(voice_worker::ARGUMENT)) {
-        std::process::exit(if voice_worker::serve().is_ok() { 0 } else { 1 });
-    }
     use eframe::egui::{
         self,
         text::{CCursor, CCursorRange},

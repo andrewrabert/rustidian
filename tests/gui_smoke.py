@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--default-vault", action="store_true", help="Test an extracted executable beside its sample vault, without a vault argument")
     parser.add_argument("--open-file", choices=["md", "txt", "rs", "py", "html", "json", "toml"], help="Check opening and saving an individual document")
     parser.add_argument("--scroll-document", type=Path, help="Read-only source copied into the private scrolling fixture")
-    parser.add_argument("--section", choices=["all", "html-media", "view-modes", "narrow-html", "html-import", "system-open", "system-theme", "graph", "graph-relationships", "graph-state", "graph-animation", "sidebar-boundary", "toolbar-fill", "middle-pan", "agent-terminal", "chat-clipboard", "lifecycle", "quit", "idle-cpu", "emoji", "properties", "images", "tasks", "large-search", "folders", "folder-create", "watch-limit", "instance", "speed", "explorer", "explorer-multi", "reveal", "vault-switch", "vaults", "desktop-vault", "tab-state", "file-toolbar", "folding", "typography", "font-controls", "font-families", "visual-controls", "home-note", "settings", "code", "tab-overflow", "tab-drag", "list-indent", "list-enter", "external-rename", "customize", "rename-unsupported", "delimiter-pairs", "image-import", "note-dialogs", "syntax", "sidebar-keys", "large-folders", "tree-scroll", "context-menu", "keyboard-focus", "reading-code", "tables", "inline-styles", "table-edit", "table-links", "table-input", "table-resize", "table-edges", "table-layout", "table-select", "chrome-spacing", "find-navigation", "trash-options", "palettes", "custom-theme", "callouts", "persian", "attachments", "bookmarks", "essential", "colors", "native-highlights", "page-preview", "quick-ranking", "quick-create", "navigation", "hover", "title", "scrolling", "diagrams", "math", "chrome", "note-aids", "note-creators", "tab-actions", "tab-restore", "tab-close-menu", "link-fragments", "block-completion", "note-embeds", "backlink-context", "file-copy", "folder-copy", "file-move", "drag-move", "explorer-order", "read-aloud", "dictation", "voice-account", "workspaces", "recovery", "palette-queued", "unicode-queued", "undo", "drawing", "drawing-gestures", "drawing-library", "drawing-tools"], default="all")
+    parser.add_argument("--section", choices=["all", "html-media", "view-modes", "narrow-html", "html-import", "system-open", "system-theme", "graph", "graph-relationships", "graph-state", "graph-animation", "sidebar-boundary", "toolbar-fill", "middle-pan", "agent-terminal", "chat-clipboard", "lifecycle", "quit", "idle-cpu", "emoji", "properties", "images", "tasks", "large-search", "folders", "folder-create", "watch-limit", "instance", "speed", "explorer", "explorer-multi", "reveal", "vault-switch", "vaults", "desktop-vault", "tab-state", "file-toolbar", "folding", "typography", "font-controls", "font-families", "visual-controls", "home-note", "settings", "code", "tab-overflow", "tab-drag", "list-indent", "list-enter", "external-rename", "customize", "rename-unsupported", "delimiter-pairs", "image-import", "note-dialogs", "syntax", "sidebar-keys", "large-folders", "tree-scroll", "context-menu", "keyboard-focus", "reading-code", "tables", "inline-styles", "table-edit", "table-links", "table-input", "table-resize", "table-edges", "table-layout", "table-select", "chrome-spacing", "find-navigation", "trash-options", "palettes", "custom-theme", "callouts", "persian", "attachments", "bookmarks", "essential", "colors", "native-highlights", "page-preview", "quick-ranking", "quick-create", "navigation", "hover", "title", "scrolling", "diagrams", "math", "chrome", "note-aids", "note-creators", "tab-actions", "tab-restore", "tab-close-menu", "link-fragments", "block-completion", "note-embeds", "backlink-context", "file-copy", "folder-copy", "file-move", "drag-move", "explorer-order", "workspaces", "recovery", "palette-queued", "unicode-queued", "undo", "drawing", "drawing-gestures", "drawing-library", "drawing-tools"], default="all")
     parser.add_argument("--report-dir", type=Path, help="Retain this run in a separate evidence directory")
     parser._option_string_actions["--section"].choices += ["sidebar-plugin", "css-reader", "startup", "reading-links", "drawing-menu", "large-files", "everyday", "background-io", "quiet-warning", "html-standalone", "deletion-undo", "deletion-storage", "quiet-errors"]
     args = parser.parse_args()
@@ -105,79 +105,6 @@ def main():
             (icons / "rectangle.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="none" stroke="white" stroke-width="4" d="M2 2H18V18H2Z"/></svg>')
             if args.section == "drawing-menu":
                 shutil.copyfile(icons / "rectangle.svg", icons / "duplicate.svg")
-        transcription_server = None
-        transcription_requests = []
-        if args.section in ("dictation", "all"):
-            import http.server
-            import socket
-            import threading
-
-            audio_hold = set()
-            audio_started = {path: threading.Event() for path in ("/api/v1/audio/speech", "/test-transcriptions")}
-            audio_closed = {path: threading.Event() for path in audio_started}
-
-            class AudioProvider(http.server.BaseHTTPRequestHandler):
-                def reply(self, content_type, body):
-                    self.send_response(200)
-                    self.send_header("Content-Type", content_type)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-
-                def do_GET(self):
-                    transcription_requests.append((self.path, self.headers.get("Authorization"), None))
-                    self.reply("application/json", json.dumps({"data": [{"id": "test/model"}]}).encode())
-
-                def do_POST(self):
-                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                    transcription_requests.append((self.path, self.headers.get("Authorization"), body))
-                    if self.path in audio_hold:
-                        audio_started[self.path].set()
-                        self.connection.settimeout(.1)
-                        deadline = time.monotonic() + 15
-                        while time.monotonic() < deadline:
-                            try:
-                                if not self.connection.recv(1):
-                                    audio_closed[self.path].set()
-                                    return
-                            except socket.timeout:
-                                continue
-                            except OSError:
-                                audio_closed[self.path].set()
-                                return
-                        return
-                    if self.path == "/api/v1/audio/speech":
-                        self.reply("audio/pcm", b"\0\0" * 2400)
-                    else:
-                        self.reply("application/json", b'{"text":"hosted words"}')
-
-                def log_message(self, *_):
-                    pass
-
-            transcription_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AudioProvider)
-            audio_origin = f"http://127.0.0.1:{transcription_server.server_port}"
-            environment["RUSTIDIAN_TRANSCRIPTION_ENDPOINT"] = audio_origin + "/test-transcriptions"
-            recorder = base / "fake-recorder"
-            recorder.write_text("#!/usr/bin/env python3\nimport os, signal, subprocess, sys, time, wave\nchild = subprocess.Popen(['sh', '-c', \"trap '' INT; exec sleep 120\"])\nwith open(os.environ['RUSTIDIAN_TEST_RECORDER_CHILDREN'], 'a') as pids: print(child.pid, file=pids)\nsignal.signal(signal.SIGINT, lambda *args: sys.exit(0))\nwith wave.open(sys.argv[1], 'wb') as wav:\n    wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))\n    wav.writeframes(b'\\0\\0' * 160)\nwhile True: time.sleep(.1)\n")
-            transcriber = base / "fake-transcriber"
-            transcriber.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'text': ' dictated text'}))\n")
-            for stub in (recorder, transcriber):
-                stub.chmod(0o755)
-            environment.update(RUSTIDIAN_DICTATION_RECORDER=str(recorder), RUSTIDIAN_DICTATION_COMMAND=str(transcriber), RUSTIDIAN_TEST_RECORDER_CHILDREN=str(base / "recorder-children"))
-        if args.section in ("read-aloud", "voice-account", "dictation", "all"):
-            # A stand-in Kokoro (same line protocol) and player: each voiced sentence and each
-            # played file is logged, and nothing reaches the speakers.
-            voice = base / "fake-kokoro"
-            voice.write_text("#!/usr/bin/env python3\nimport base64, json, sys, os, time\nfrom pathlib import Path\nprint(json.dumps({'ready': True, 'device': 'cpu'}), flush=True)\nfor line in sys.stdin:\n    r = json.loads(line)\n    open(os.environ['READ_ALOUD_LOG'] + '.voiced', 'a').write(r['text'] + '\\n')\n    open(os.environ['READ_ALOUD_LOG'] + '.requests', 'a').write(json.dumps(r) + '\\n')\n    hold = Path(os.environ['READ_ALOUD_LOG'] + '.hold')\n    if hold.exists() and hold.read_text() == r['text']:\n        marker = hold.with_suffix('.blocked')\n        temporary = marker.with_suffix('.tmp')\n        temporary.write_text(r['text'])\n        temporary.replace(marker)\n    while hold.exists() and hold.read_text() == r['text']:\n        time.sleep(.02)\n    time.sleep(.3)\n    raw = r['text'].encode()\n    raw += b' ' * ((len(raw) + 1) % 2) + b'\\n'\n    pcm = base64.b64encode(raw).decode()\n    print(json.dumps({'id': r['id'], 'ok': True, 'rate': 24000, 'pcm': pcm}), flush=True)\n")
-            player = base / "fake-player"
-            player.write_text("#!/usr/bin/env python3\nimport os, sys, time\nf = open(os.environ['READ_ALOUD_LOG'] + '.played', 'ab', buffering=0)\nwhile True:\n    line = sys.stdin.buffer.readline()\n    if not line: break\n    f.write(line.rstrip() + b'\\n')\n    time.sleep(.4)\n")
-            for stub in (voice, player):
-                stub.chmod(0o755)
-            (base / "kokoro.onnx").write_bytes(b"")
-            (base / "voices.bin").write_bytes(b"")
-            environment.update(RUSTIDIAN_KOKORO_PYTHON=str(voice), RUSTIDIAN_KOKORO_MODEL=str(base / "kokoro.onnx"),
-                               RUSTIDIAN_KOKORO_VOICES=str(base / "voices.bin"), RUSTIDIAN_READ_ALOUD_PLAYER=str(player),
-                               READ_ALOUD_LOG=str(base / "read-aloud"))
         if args.section in ("palettes", "all"):
             launcher = base / "data/applications/rustidian.desktop"
             environment["XDG_DATA_DIRS"] = str(base / "system data") + os.pathsep + os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
@@ -226,11 +153,6 @@ def main():
         subprocess.run(["xset", "r", "off"], env=environment, check=True)
         log = (reports / "gui-smoke.log").open("w")
         if args.section in ("navigation", "all"):
-            browser = base / "browser-stub"
-            browser.write_text("#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\nwith Path(" + repr(str(reports / "browser-requests.txt")) + ").open('a') as f: f.write(repr(sys.argv[1:])+'\\n')\n")
-            browser.chmod(0o700)
-            environment["BROWSER"] = str(browser)
-        if args.section == "dictation":
             browser = base / "browser-stub"
             browser.write_text("#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\nwith Path(" + repr(str(reports / "browser-requests.txt")) + ").open('a') as f: f.write(repr(sys.argv[1:])+'\\n')\n")
             browser.chmod(0o700)
@@ -518,18 +440,6 @@ def main():
                         "File recovery" if name.startswith("settings-recovery-") else None)
                 if page and control_bounds("settings-page:"+page, required=False):
                     click_control("settings-page:"+page)
-            direction = ("4" if name == "settings-dictation-backend" else
-                         "5" if name.startswith(("settings-voice-replace:", "settings-voice-disconnect:")) else None)
-            if direction:
-                # The top dictation row and lower account rows can be completely
-                # off screen, leaving no probe bounds for the usual scroll below.
-                for _ in range(20):
-                    view = control_bounds("settings-viewport", required=False)
-                    if not view or control_bounds(name, required=False):
-                        break
-                    xdo("mousemove", "--sync", str(round(scale*(view[0] + view[2]) / 2)), str(round(scale*(view[1] + view[3]) / 2)))
-                    xdo("click", direction)
-                    time.sleep(.1)
             if name.startswith("settings-") and not name.startswith("settings-page:"):
                 # Scroll a settings row into view as a user would.
                 for _ in range(20):
@@ -3516,13 +3426,7 @@ int rename(const char *source, const char *destination) {
                     away();absent()
                 results.append("Live and Source required Ctrl for the same preview; plain hover in both modes showed no card")
                 command("Reading view");hover_target()
-                task_box=control_bounds("page-preview/task:0")
-                xdo("mousemove","--sync",str(round((task_box[0]+task_box[2])/2)),str(round((task_box[1]+task_box[3])/2)));pause()
-                speaker_box=control_bounds("page-preview/read-aloud-block:2")
-                capture("native-page-preview-task-speaker.png")
-                assert speaker_box[2]<=task_box[0] or task_box[2]<=speaker_box[0] or speaker_box[3]<=task_box[1] or task_box[3]<=speaker_box[1], ("A task speaker must not cover its checkbox",speaker_box,task_box)
                 click_control("page-preview/task:0");title_contains("Preview source")
-                assert control_bounds("read-aloud-player",required=False) is None and control_bounds("settings-voice-key-focused",required=False) is None, "A task click must not start reading or open voice setup"
                 assert target.read_text()==target_original.replace("- [ ]","- [x]")
                 assert source.read_text()==original
                 away();control_bounds("page-preview-card");key("Escape");control_bounds("page-preview-card")
@@ -10654,733 +10558,6 @@ int rename(const char *source, const char *destination) {
                 assert all((many / f"Item {number:03}.md").read_text() == f"# Item {number:03}\n" for number in range(1, 101))
                 results.append("Shift-selection crossed virtualized offscreen rows from item 001 to 100; Delete counted all 100, and cancellation preserved every file")
 
-            def voice_account_checks():
-                # Masih (7 Nov): users sign in to their own OpenRouter account for read aloud.
-                # Provider-login check 7: drive every state in the real UI, keyboard included,
-                # and find the canary key in no file, log or probe.
-                import http.server
-                import threading
-                canary = "sk-or-v1-CANARY-7f3e9a1c55d0"
-                heard = []
-                key_tests = []
-                key_test_status = [200]
-
-                class Speech(http.server.BaseHTTPRequestHandler):
-                    def do_GET(self):
-                        key_tests.append((self.path, self.headers.get("Authorization") == "Bearer " + canary))
-                        body = b'{"data":{}}'
-                        self.send_response(key_test_status[0])
-                        self.send_header("Content-Type", "application/json")
-                        self.send_header("Content-Length", str(len(body)))
-                        self.end_headers()
-                        self.wfile.write(body)
-
-                    def do_POST(self):
-                        heard.append(self.headers.get("Authorization", ""))
-                        self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                        if heard[-1] == "Bearer bad-key":
-                            self.send_response(401)
-                            self.send_header("Content-Length", "0")
-                            self.end_headers()
-                            return
-                        audio = b"\0\0" * 2400
-                        self.send_response(200)
-                        self.send_header("Content-Type", "audio/pcm")
-                        self.send_header("Content-Length", str(len(audio)))
-                        self.end_headers()
-                        self.wfile.write(audio)
-
-                    def log_message(self, *_):
-                        pass
-
-                speech = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Speech)
-                threading.Thread(target=speech.serve_forever, daemon=True).start()
-                endpoint = f"http://127.0.0.1:{speech.server_port}/api/v1/audio/speech"
-                played = (base / "read-aloud").with_suffix(".played")
-                note = fixture / "Voice test.md"
-                note.write_text("# Voice\n\nOne sentence to hear.\n")
-
-                def read_paragraph():
-                    open_note("Voice test")
-                    command("Reading view")
-                    pause()
-                    block = control_bounds("reading-block:1")
-                    xdo("mousemove", "--sync", str(round(block[0] + 40)), str(round((block[1] + block[3]) / 2)))
-                    pause()
-                    click_control("read-aloud-block:1")
-
-                def wait(predicate, message, limit=10):
-                    deadline = time.monotonic() + limit
-                    while not predicate():
-                        assert time.monotonic() < deadline, message
-                        time.sleep(0.1)
-
-                def settings_page():
-                    command("Open settings")
-                    click_control("settings-page:Read aloud")
-
-                try:
-                    command("Refresh vault")
-                    settings_page()
-                    capture("native-voice-local.png")
-                    assert control_bounds("settings-voice-key", required=False) is None
-                    click_control("settings-voice-engine")
-                    click_control("settings-voice-engine:OpenRouter")
-                    click_control("settings-voice-endpoint")
-                    key("ctrl+a")
-                    type_text(endpoint)
-                    # Keyboard: Tab from the name field reaches the masked key field.
-                    click_control("settings-voice-label")
-                    type_text("Personal")
-                    key("Tab")
-                    type_text(canary)
-                    for code in (401, 402, 500, 200):
-                        key_test_status[0] = code
-                        count = len(key_tests)
-                        click_control("settings-voice-test")
-                        wait(lambda: len(key_tests) > count, "The key test sent no request")
-                        assert key_tests[-1] == ("/api/v1/key", True)
-                        wait(lambda: control_bounds("error-notice", required=False), "The key test showed no result")
-                        message = control_bounds("error-notice")
-                        bar = control_bounds("status-bar")
-                        assert bar[1] <= message[1] < message[3] <= bar[3], ("The message must stay in the status strip", message, bar)
-                        capture(f"native-voice-test-{code}.png")
-                        if code == 500:
-                            xdo("mousemove", "--sync", "5", "5")
-                            wait(lambda: control_bounds("error-notice", required=False) is None,
-                                 "The key test error stayed on screen", limit=10)
-                            time.sleep(1)
-                            assert control_bounds("error-notice", required=False) is None
-                        else:
-                            click_control("error-dismiss")
-                    results.append("Testing the typed key used the local provider; refusals and success were dismissible, and the server error faded without returning")
-                    capture("native-voice-key-typed.png")
-                    click_control("settings-voice-save")
-                    # This display has no keyring: the key may be kept for this session only.
-                    control_bounds("settings-voice-session")
-                    capture("native-voice-keyring-locked.png")
-                    click_control("settings-voice-session")
-                    control_bounds("settings-voice-disconnect:Personal")
-                    assert control_bounds("settings-voice-session", required=False) is None
-                    capture("native-voice-connected.png")
-                    click_control("settings-dictation-backend")
-                    click_control("settings-dictation-backend:OpenRouter")
-                    key_test_status[0] = 500
-                    if control_bounds("error-dismiss", required=False): click_control("error-dismiss")
-                    click_control("settings-dictation-model")
-                    wait(lambda: control_bounds("error-notice", required=False),
-                         "The failed model list showed no error")
-                    model_count = len(key_tests)
-                    capture("native-voice-model-error.png")
-                    key("Escape")
-                    xdo("mousemove", "--sync", "5", "5")
-                    wait(lambda: control_bounds("error-notice", required=False) is None,
-                         "The model list error stayed on screen", limit=10)
-                    time.sleep(1)
-                    assert control_bounds("error-notice", required=False) is None
-                    assert len(key_tests) == model_count, "The model list was retried without another click"
-                    results.append("A failed transcription model list showed one dismissible error that faded without another request")
-                    key("Escape")
-                    results.append("Settings → Read aloud: chose OpenRouter, typed a name, Tab reached the masked key field, the locked keyring offered session-only keeping, and the account showed as in use")
-
-                    read_paragraph()
-                    wait(lambda: heard and played.exists(), f"No hosted voice was heard: {heard}")
-                    assert heard[0] == "Bearer " + canary, heard
-                    capture("native-voice-hosted-playing.png")
-                    results.append("Read aloud voiced the paragraph through the selected OpenRouter key and played it")
-
-                    settings_page()
-                    click_control("settings-voice-replace:Personal")
-                    click_control("settings-voice-key")
-                    type_text("bad-key")
-                    click_control("settings-voice-save")
-                    click_control("settings-voice-session")
-                    key("Escape")
-                    count = len(heard)
-                    if control_bounds("error-dismiss", required=False): click_control("error-dismiss")
-                    read_paragraph()
-                    wait(lambda: len(heard) > count, "The replaced key was not used")
-                    assert heard[-1] == "Bearer bad-key", heard
-                    pause()
-                    capture("native-voice-refused.png")
-                    control_bounds("error-notice")
-                    xdo("mousemove", "--sync", "5", "5")
-                    wait(lambda: control_bounds("error-notice", required=False) is None, "The refused-key message stayed on screen", limit=10)
-                    results.append("A replaced key was used at once; the refusal showed a message that faded by itself")
-
-                    count = len(heard)
-                    read_paragraph()
-                    wait(lambda: len(heard) > count, "The first repeat did not reach the provider")
-                    click_control("error-dismiss")
-                    xdo("mousemove", "--sync", "5", "5")
-                    time.sleep(7)
-                    count = len(heard)
-                    read_paragraph()
-                    wait(lambda: len(heard) > count, "The next attempt did not reach the provider")
-                    wait(lambda: control_bounds("error-dismiss", required=False), "The repeated error disappeared immediately")
-                    time.sleep(1)
-                    assert control_bounds("error-dismiss", required=False), "The repeated error reused the previous timer"
-                    capture("native-voice-refusal-after-dismiss.png")
-                    click_control("error-dismiss")
-                    results.append("Dismissing a refusal does not shorten the next attempt's error notice")
-
-                    settings_page()
-                    click_control("settings-voice-disconnect:Personal")
-                    assert control_bounds("settings-voice-disconnect:Personal", required=False) is None
-                    capture("native-voice-disconnected.png")
-                    key("Escape")
-                    count = len(heard)
-                    read_paragraph()
-                    time.sleep(1.5)
-                    assert len(heard) == count, "A disconnected key was still sent"
-                    results.append("After Disconnect no request was sent")
-
-                    leaks = [str(path) for path in base.rglob("*") if path.is_file() and canary.encode() in path.read_bytes()]
-                    leaks += [str(path) for path in reports.rglob("*") if path.is_file() and canary.encode() in path.read_bytes()]
-                    assert not leaks, f"The canary key leaked into {leaks}"
-                    results.append("The canary key appeared in no state file, log, probe or report")
-                finally:
-                    speech.shutdown()
-
-            def read_aloud_checks():
-                # Masih (6 Nov): read a paragraph, a selection (whole sentences) or the note aloud,
-                # skip folded sections, and stop both voicing and playback at once.
-                click_control("button:File explorer")
-                close_tabs()
-                note = fixture / "Read aloud test.md"
-                note.write_text("# Intro\n\nFirst sentence here. Second sentence follows. Third one ends it.\n\n"
-                                "# Skip me\n\nThis must stay silent.\n\n# Later\n\nLast part is read. Then one more. And the end.\n")
-                before = note.read_bytes()
-                log = base / "read-aloud"
-                voiced, played = log.with_suffix(".voiced"), log.with_suffix(".played")
-
-                def lines(path):
-                    return [line for line in path.read_text().splitlines() if line] if path.exists() else []
-
-                def reset():
-                    for path in (voiced, played):
-                        path.unlink(missing_ok=True)
-
-                def wait_played(count, limit=15):
-                    deadline = time.monotonic() + limit
-                    while len(lines(played)) < count and time.monotonic() < deadline:
-                        time.sleep(.1)
-                    return lines(played)
-
-                command("Refresh vault")
-                open_note("Read aloud test")
-                assert_note_toolbar_alignment()
-                command("Reading view")
-                pause()
-                control_bounds("read-aloud-toolbar")
-                capture("native-read-aloud-reading-toolbar.png")
-                # The paragraph's margin speaker reads it, one sentence at a time, in order.
-                hold = log.with_suffix(".hold")
-                blocked = log.with_suffix(".blocked")
-                hold.write_text("Second sentence follows.")
-                block = control_bounds("reading-block:1")
-                xdo("mousemove", "--sync", str(round(block[0] + 40)), str(round((block[1] + block[3]) / 2)))
-                pause()
-                click_control("read-aloud-block:1")
-                control_bounds("read-aloud-player")
-                pause()
-                player_box, page_box = control_bounds("read-aloud-player"), control_bounds("document-viewport")
-                assert player_box[1] >= page_box[3], ("The player must sit under the note, not over its text", player_box, page_box)
-                capture("native-read-aloud-playing.png")
-                try:
-                    assert wait_played(1, limit=5) == ["First sentence here."], lines(played)
-                    deadline = time.monotonic() + 5
-                    while not blocked.exists() and time.monotonic() < deadline:
-                        time.sleep(.05)
-                    assert blocked.read_text() == "Second sentence follows."
-                    assert lines(played) == ["First sentence here."], lines(played)
-                    capture("native-read-aloud-before-section-ready.png")
-                    key("space")
-                    control_bounds("read-aloud-resume")
-                    hold.unlink()
-                    time.sleep(1)
-                    assert lines(played) == ["First sentence here."], "Paused speech advanced"
-                    key("space")
-                finally:
-                    hold.unlink(missing_ok=True)
-                results.append("The first sentence reached playback while the second sentence was still blocked in synthesis")
-                assert wait_played(3) == ["First sentence here.", "Second sentence follows.", "Third one ends it."], lines(played)
-                assert lines(voiced) == lines(played)
-                deadline = time.monotonic() + 3
-                while control_bounds("read-aloud-player", required=False) and time.monotonic() < deadline:
-                    time.sleep(.1)
-                assert control_bounds("read-aloud-player", required=False) is None, "The player closes when the reading ends"
-                results.append("A paragraph's margin speaker voiced and played its three sentences in order, one chunk each, and the player bar closed at the end")
-                # Hovering the selection speaker reveals a close control that hides it without reading.
-                reset()
-                key("ctrl+a")
-                speaker = control_bounds("read-aloud-selection")
-                xdo("mousemove", "--sync", str(round((speaker[0] + speaker[2]) / 2)), str(round((speaker[1] + speaker[3]) / 2)))
-                pause()
-                close = control_bounds("read-aloud-hide-floating")
-                capture("native-read-aloud-floating-close.png")
-                xdo("mousemove", "--sync", str(round((close[0] + close[2]) / 2)), str(round((close[1] + close[3]) / 2)))
-                pause()
-                xdo("click", "1")
-                pause()
-                assert control_bounds("read-aloud-selection", required=False) is None, "The close control must hide the floating speaker"
-                assert not lines(voiced) and not lines(played) and control_bounds("read-aloud-player", required=False) is None, "The close control must not start reading"
-                state = base / "state" / "rustidian" / "voice.json"
-                assert json.loads(state.read_text())["floating_button_hidden"] is True
-                key("ctrl+r")
-                key("ctrl+a")
-                control_bounds("read-aloud-selection")
-                assert json.loads(state.read_text())["floating_button_hidden"] is False
-                results.append("Hovering the floating speaker revealed a close control; clicking it hid and saved the button without reading, and Ctrl+R restored it")
-
-                # Disabling or removing speech while its worker is busy must stop it, and
-                # re-enabling or reinstalling it must start a usable new service.
-                for remove in (False, True):
-                    blocked.unlink(missing_ok=True)
-                    hold.write_text("Second sentence follows.")
-                    played_before = len(lines(played))
-                    block = control_bounds("reading-block:1")
-                    xdo("mousemove", "--sync", str(round(block[0] + 40)), str(round((block[1] + block[3]) / 2)))
-                    pause();click_control("read-aloud-block:1")
-                    assert wait_played(played_before + 1, limit=5)[played_before] == "First sentence here."
-                    deadline = time.monotonic() + 5
-                    while not blocked.exists() and time.monotonic() < deadline:
-                        time.sleep(.05)
-                    assert blocked.exists(), "The fake speech worker did not reach its held request"
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin-delete:read-aloud" if remove else "settings-plugin:read-aloud")
-                    key("Escape")
-                    assert not control_bounds("read-aloud-toolbar", required=False)
-                    assert not control_bounds("read-aloud-player", required=False)
-                    hold.unlink(missing_ok=True)
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin-install:read-aloud" if remove else "settings-plugin:read-aloud")
-                    key("Escape")
-                    assert control_bounds("read-aloud-toolbar")
-                    played_before = len(lines(played))
-                    block = control_bounds("reading-block:1")
-                    xdo("mousemove", "--sync", str(round(block[0] + 40)), str(round((block[1] + block[3]) / 2)))
-                    pause();click_control("read-aloud-block:1")
-                    assert wait_played(played_before + 3)[played_before:played_before + 3] == ["First sentence here.", "Second sentence follows.", "Third one ends it."]
-                    deadline = time.monotonic() + 3
-                    while control_bounds("read-aloud-player", required=False) and time.monotonic() < deadline:
-                        time.sleep(.1)
-                results.append("Disabling and uninstalling Read aloud stopped an active fake worker; enabling and installing it restored real playback")
-                # A settings dialog covers the previously visible selection speaker.
-                block = control_bounds("reading-block:1")
-                y = round((block[1] + block[3]) / 2)
-                xdo("mousemove", "--sync", str(round(block[0] + 15)), str(y), "mousedown", "1"); pause()
-                xdo("mousemove", "--sync", str(round(block[0] + 130)), str(y)); pause()
-                xdo("mouseup", "1"); pause()
-                covered = control_bounds("read-aloud-selection")
-                key("ctrl+comma")
-                dialog = control_bounds("dialog-bounds")
-                x, y = round((covered[0] + covered[2]) / 2), round((covered[1] + covered[3]) / 2)
-                assert dialog[0] <= x <= dialog[2] and dialog[1] <= y <= dialog[3], (covered, dialog)
-                capture("native-read-aloud-selection-covered.png")
-                reset()
-                queued_steps(("click", (x, y)))
-                time.sleep(.6)
-                assert not lines(voiced) and not lines(played) and control_bounds("read-aloud-player", required=False) is None, "A covered selection speaker started reading"
-                key("Escape")
-                results.append("Clicking a dialog over a former selection speaker did not start reading")
-                # A fast click at the former location must not revive a hidden speaker.
-                block = control_bounds("reading-block:1")
-                xdo("mousemove", "--sync", str(round(block[0] + 40)), str(round((block[1] + block[3]) / 2))); pause()
-                old_speaker = control_bounds("read-aloud-block:1")
-                xdo("mousemove", "--sync", "1100", "800"); pause()
-                assert control_bounds("read-aloud-block:1", required=False) is None
-                reset()
-                queued_steps(("click", (round((old_speaker[0] + old_speaker[2]) / 2), round((old_speaker[1] + old_speaker[3]) / 2))))
-                time.sleep(.6)
-                assert not lines(voiced) and not lines(played) and control_bounds("read-aloud-player", required=False) is None, "A click on a hidden former speaker started reading"
-                assert note.read_bytes() == before
-                results.append("Clicking a hidden former paragraph speaker did not start reading or change the note")
-                # The hover speakers beside text can be turned off without disabling read aloud itself.
-                block = control_bounds("reading-block:1")
-                block_x = round(block[0] + 40)
-                block_y = round((block[1] + block[3]) / 2)
-                xdo("mousemove", "--sync", str(block_x), str(block_y)); pause()
-                shown_speaker = control_bounds("read-aloud-block:1")
-                state = base / "state" / "rustidian" / "voice.json"
-
-                def text_speaker_hidden(hidden):
-                    deadline = time.monotonic() + 3
-                    while time.monotonic() < deadline:
-                        present = control_bounds("read-aloud-block:1", required=False) is not None
-                        if present != hidden:
-                            return
-                        time.sleep(.05)
-                    raise AssertionError(("text speaker visibility", hidden, present))
-
-                key("ctrl+comma")
-                click_control("settings-page:Read aloud")
-                click_control("settings-voice-text-buttons-visible")
-                assert json.loads(state.read_text())["text_buttons_hidden"] is True
-                capture("native-read-aloud-hide-text-buttons.png")
-                key("Escape")
-                xdo("mousemove", "--sync", "1100", "800"); pause()
-                xdo("mousemove", "--sync", str(block_x), str(block_y)); pause()
-                text_speaker_hidden(True)
-                reset()
-                xdo("mousemove", "--sync", str(round((shown_speaker[0] + shown_speaker[2]) / 2)), str(round((shown_speaker[1] + shown_speaker[3]) / 2)), "click", "1")
-                time.sleep(.4)
-                assert not lines(voiced) and not lines(played) and control_bounds("read-aloud-player", required=False) is None, "A disabled text speaker started reading"
-                key("ctrl+comma")
-                click_control("settings-page:Read aloud")
-                click_control("settings-voice-text-buttons-visible")
-                assert json.loads(state.read_text())["text_buttons_hidden"] is False
-                key("Escape")
-                xdo("mousemove", "--sync", "1100", "800"); pause()
-                xdo("mousemove", "--sync", str(block_x), str(block_y)); pause()
-                text_speaker_hidden(False)
-                results.append("Settings hid the hover speakers beside headings and paragraphs, saved the choice, blocked their press, and restored them when re-enabled")
-                # Local speed changes affect playback without cancelling or revoicing a sentence.
-                requests = log.with_suffix(".requests")
-                for speed in (1.3, 1.4):
-                    reset()
-                    requests.unlink(missing_ok=True)
-                    key("ctrl+a")
-                    click_control("read-aloud-selection")
-                    wait_played(1)
-                    hold.write_text("Second sentence follows.")
-                    click_control("read-aloud-speed")
-                    capture(f"native-read-aloud-speed-{speed}-menu.png")
-                    click_control(f"read-aloud-speed:{speed}×")
-                    time.sleep(.3)
-                    later = [json.loads(line) for line in lines(requests)]
-                    assert later and all(abs(r.get("speed", 1.0) - 1.0) < .0001 for r in later), later
-                    assert [r["text"] for r in later].count("First sentence here.") == 1, later
-                    state = base / "state" / "rustidian" / "voice.json"
-                    assert abs(json.loads(state.read_text())["speed"] - speed) < .0001
-                    click_control("read-aloud-stop")
-                    hold.unlink(missing_ok=True)
-                    key("ctrl+comma")
-                    click_control("settings-page:Read aloud")
-                    click_control("settings-voice-speed")
-                    click_control("settings-voice-speed:Normal")
-                    key("Escape")
-                    results.append(f"Speed menu saved {speed}× and kept local synthesis at 1× without repeating the first sentence")
-                # A double-clicked word reads its whole sentence.
-                reset()
-                block = control_bounds("reading-block:1")
-                xdo("mousemove", "--sync", str(round(block[0] + 250)), str(round((block[1] + block[3]) / 2)), "click", "--repeat", "2", "--delay", "60", "1")
-                pause()
-                click_control("read-aloud-selection")
-                spoken = wait_played(1)
-                assert len(spoken) == 1 and spoken[0] in ("First sentence here.", "Second sentence follows.", "Third one ends it."), spoken
-                results.append(f"A double-clicked word showed the speaker beside it; pressing it read just its whole sentence ({spoken[0]!r})")
-                # A folded section stays silent when the whole note is read.
-                reset()
-                key("Escape")
-                click_control("fold:2")
-                pause()
-                key("ctrl+a")
-                pause()
-                click_control("read-aloud-selection")
-                spoken = wait_played(6)
-                assert "This must stay silent." not in spoken and "Skip me" not in spoken and "Last part is read." in spoken and spoken[0] == "Intro", spoken
-                deadline = time.monotonic() + 10
-                while control_bounds("read-aloud-player", required=False) and time.monotonic() < deadline:
-                    time.sleep(.1)
-                spoken = lines(played)
-                assert spoken == ["Intro", "First sentence here.", "Second sentence follows.", "Third one ends it.", "Later",
-                                  "Last part is read.", "Then one more.", "And the end."], spoken
-                results.append("With Skip me folded, reading the whole note voiced every shown sentence in order and none of the folded section, heading included")
-                # Stop ends playback and voicing at once.
-                reset()
-                key("Escape")
-                click_control("fold:2")
-                pause()
-                key("ctrl+a")
-                click_control("read-aloud-selection")
-                wait_played(1)
-                click_control("read-aloud-pause")
-                control_bounds("read-aloud-resume")
-                click_control("read-aloud-stop")
-                stopped = len(lines(played))
-                time.sleep(1.5)
-                assert len(lines(played)) == stopped <= 2, ("Nothing may play after Stop", lines(played))
-                assert len(lines(voiced)) <= stopped + 2, ("Voicing stops too", lines(voiced))
-                assert control_bounds("read-aloud-player", required=False) is None
-                assert note.read_bytes() == before, "Reading aloud must not change the note"
-                results.append(f"Stop ended playback after {stopped} sentence(s) and voicing after {len(lines(voiced))}; nothing played afterwards and the note kept its bytes")
-                # Masih: a click on the player shows the sentence being read, underlined, in Live
-                # preview and Reading view; a speed change is heard from the current sentence.
-                far = fixture / "Read aloud follow.md"
-                far.write_text("# Top\n\n" + "---\n\n" * 80 + "Target one is here. Target two waits. Target three ends.\n")
-                far_before = far.read_bytes()
-                command("Refresh vault")
-                open_note("Read aloud follow")
-                command("Live preview")
-                pause()
-                reset()
-                requests.unlink(missing_ok=True)
-                blocked.unlink(missing_ok=True)
-                hold.write_text("Target two waits.")
-                try:
-                    click_control("editor")
-                    key("ctrl+Home")
-                    key("ctrl+shift+r")
-                    assert wait_played(2) == ["Top", "Target one is here."], lines(played)
-
-                    def heard_on_screen():
-                        # The probe skips rectangles outside the window: absent means off screen.
-                        heard, viewport = control_bounds("read-aloud-heard", required=False), control_bounds("document-viewport")
-                        return heard is not None and viewport[1] <= heard[1] and heard[3] <= viewport[3], (heard, viewport)
-
-                    for view in ("Live preview", "Reading view"):
-                        command(view)
-                        pause()
-                        viewport = control_bounds("document-viewport")
-                        xdo("mousemove", "--sync", str(round((viewport[0] + viewport[2]) / 2)), str(round(viewport[1] + 60)))
-                        xdo("click", "--repeat", "80", "--delay", "4", "4")
-                        time.sleep(.8)
-                        visible, boxes = heard_on_screen()
-                        assert not visible, (view, "The sentence starts off screen", boxes)
-                        click_control("read-aloud-sentence")
-                        time.sleep(.8)  # The scroll animation.
-                        visible, boxes = heard_on_screen()
-                        assert visible, (view, "A click on the player scrolls to the sentence", boxes)
-                        heard = control_bounds("read-aloud-heard")
-                        assert heard[3] - heard[1] < 60, (view, "Only the one sentence is marked", heard)
-                        capture(f"native-read-aloud-follow-{view.split()[0].lower()}.png")
-                        results.append(f"In {view}, a click on the player's sentence scrolled from the top of an 80-rule note to 'Target one is here.', marked on screen at {heard}")
-                    # Change playback speed while the next sentence is still voicing.
-                    hold.write_text("Target three ends.")
-                    deadline = time.monotonic() + 5
-                    while lines(played)[-1:] != ["Target two waits."] and time.monotonic() < deadline:
-                        time.sleep(.05)
-                    assert lines(played)[-1:] == ["Target two waits."], lines(played)
-                    click_control("read-aloud-speed")
-                    click_control("read-aloud-speed:1.5×")
-                finally:
-                    hold.unlink(missing_ok=True)
-                deadline = time.monotonic() + 10
-                while control_bounds("read-aloud-player", required=False) and time.monotonic() < deadline:
-                    time.sleep(.1)
-                voiced_requests = [json.loads(line) for line in lines(requests)]
-                assert [r["text"] for r in voiced_requests] == ["Top", "Target one is here.", "Target two waits.", "Target three ends."], voiced_requests
-                assert all(r["speed"] == 1.0 for r in voiced_requests), voiced_requests
-                assert far.read_bytes() == far_before, "Reading aloud must not change the note"
-                results.append("Changing to 1.5× during synthesis kept every sentence exactly once and preserved the note")
-                key("ctrl+comma")
-                click_control("settings-page:Read aloud")
-                click_control("settings-voice-speed")
-                click_control("settings-voice-speed:Normal")
-                key("Escape")
-                # Masih (7 Nov): read aloud must be reachable where he edits, and never speak Markdown markup.
-                marked = fixture / "Read aloud markup.md"
-                marked.write_text("# Plan\n\nThis is **bold** and `code`. See [the guide](https://example.com) and [[Read aloud test|the test]]. Two * three stays.\n")
-                command("Refresh vault")
-                open_note("Read aloud markup")
-                for view in ("Live preview", "Source editing"):
-                    reset()
-                    command(view)
-                    pause()
-                    control_bounds("read-aloud-toolbar")
-                    capture(f"native-read-aloud-{view.split()[0].lower()}.png")
-                    click_control("editor")
-                    key("ctrl+shift+r")
-                    wait_played(3)
-                    deadline = time.monotonic() + 10
-                    while control_bounds("read-aloud-player", required=False) and time.monotonic() < deadline:
-                        time.sleep(.1)
-                    spoken = lines(played)
-                    assert spoken == ["Plan", "This is bold and code.", "See the guide and the test.", "Two * three stays."], (view, spoken)
-                    assert not any(mark in " ".join(spoken) for mark in ("**", "`", "[", "](", "#")), (view, spoken)
-                    results.append(f"In {view}, the toolbar speaker showed and Ctrl+Shift+R read the whole note without Markdown markup: {spoken}")
-                assert marked.read_text().startswith("# Plan"), "Reading aloud must not change the note"
-
-                for view in ("Live preview", "Source editing"):
-                    command(view)
-                    click_control("editor")
-                    key("ctrl+Home")
-                    pause()
-                    editor = control_bounds("editor")
-                    xdo("mousemove", "--sync", str(round(editor[2] - 20)), str(round(editor[1] + 10)))
-                    pause()
-                    block = control_bounds("editor-speech-block:1")
-                    y = round((block[1] + block[3]) / 2)
-                    xdo("mousemove", "--sync", str(round(block[0] + 20)), str(y))
-                    pause()
-                    speaker = control_bounds("read-aloud-block:1")
-                    overlap = speaker[0] < block[2] and speaker[2] > block[0] and speaker[1] < block[3] and speaker[3] > block[1]
-                    assert not overlap, ("The paragraph speaker must never cover the first row's text", view, speaker, block)
-                    capture(f"native-read-aloud-{view.split()[0].lower()}-paragraph.png")
-                    reset()
-                    click_control("read-aloud-block:1")
-                    assert wait_played(3) == ["This is bold and code.", "See the guide and the test.", "Two * three stays."], (view, lines(played))
-                    deadline = time.monotonic() + 10
-                    while control_bounds("read-aloud-player", required=False) and time.monotonic() < deadline:
-                        time.sleep(.1)
-                    reset()
-                    block = control_bounds("editor-speech-block:1")
-                    y = round((block[1] + block[3]) / 2)
-                    xdo("mousemove", "--sync", str(round(block[0] + 5)), str(y), "mousedown", "1")
-                    pause()
-                    xdo("mousemove", "--sync", str(round(block[0] + 25)), str(y))
-                    pause()
-                    xdo("mousemove", "--sync", str(round(block[0] + 45)), str(y))
-                    pause()
-                    xdo("mouseup", "1")
-                    pause()
-                    capture(f"native-read-aloud-{view.split()[0].lower()}-selection.png")
-                    click_control("read-aloud-selection")
-                    assert wait_played(1) == ["This is bold and code."], (view, lines(played))
-                    results.append(f"In {view}, the paragraph and drag-selection speakers read the intended text")
-
-                sections = fixture / "Read aloud headings.md"
-                sections.write_text("# Plan\n\n## First section\n\nRead only this.\n\n## Next section\n\nLeave this silent.\n")
-                before = sections.read_bytes()
-                command("Refresh vault")
-                open_note(sections.stem)
-                for view in ("Reading view", "Live preview", "Source editing"):
-                    command(view)
-                    if view != "Reading view":
-                        key("ctrl+Home")
-                        editor = control_bounds("editor")
-                        xdo("mousemove", str(round(editor[2] - 20)), str(round(editor[1] + 10)))
-                    probe = "reading-block:1" if view == "Reading view" else "editor-speech-block:1"
-                    left, top, right, bottom = control_bounds(probe)
-                    xdo("mousemove", str(round(left + min(25, (right - left) / 2))), str(round((top + bottom) / 2)))
-                    pause()
-                    reset()
-                    click_control("read-aloud-block:1")
-                    assert wait_played(2, limit=5) == ["First section", "Read only this."], (view, lines(played))
-                    deadline = time.monotonic() + 3
-                    while control_bounds("read-aloud-player", required=False) and time.monotonic() < deadline:
-                        time.sleep(.1)
-                    assert not control_bounds("read-aloud-player", required=False)
-                    assert lines(played) == ["First section", "Read only this."], (view, lines(played))
-                    assert sections.read_bytes() == before
-                    results.append(f"In {view}, the heading speaker read that section and stopped at the next heading")
-
-                speech_failure_checks()
-
-            def speech_failure_checks():
-                nonlocal app, window
-                log_root = base / "read-aloud"
-                mode_file, blocked = log_root.with_suffix(".mode"), log_root.with_suffix(".blocked")
-                pids, played = log_root.with_suffix(".pids"), log_root.with_suffix(".played")
-                original_worker = voice.read_bytes()
-                probe_worker = (ROOT / "tests/fixtures/speech-probe.py").read_bytes()
-                note = fixture / "Speech lifecycle.md"
-                note.write_text("First worker sentence. Second worker sentence.\n")
-                original = note.read_bytes()
-
-                def wait_for(predicate, message, limit=2):
-                    until = time.monotonic() + limit
-                    while time.monotonic() < until:
-                        if predicate(): return
-                        time.sleep(.02)
-                    raise AssertionError(message)
-
-                def stop_app():
-                    nonlocal app
-                    if app.poll() is None:
-                        confirm_quit()
-                        app.wait(timeout=3)
-
-                def restart(mode):
-                    nonlocal app, window
-                    stop_app()
-                    mode_file.write_text(mode)
-                    blocked.unlink(missing_ok=True)
-                    played.unlink(missing_ok=True)
-                    voice.write_bytes(probe_worker)
-                    app = launch_app(launch_command)
-                    window = ready_window()
-                    open_note("Speech lifecycle")
-                    command("Reading view")
-
-                def child_pid():
-                    wait_for(blocked.exists, "The fake worker never reached its blocked pipe")
-                    return int(blocked.read_text())
-
-                def disappeared(pid):
-                    wait_for(lambda: not Path(f"/proc/{pid}").exists(), f"Speech child {pid} survived", 1)
-
-                try:
-                    for mode in ("startup", "reply"):
-                        restart(mode)
-                        click_control("read-aloud-toolbar")
-                        pid = child_pid()
-                        control_bounds("read-aloud-stop")
-                        capture(f"native-speech-{mode}-blocked.png")
-                        if mode == "reply":
-                            for dark in (True, False):
-                                set_theme(dark)
-                                click_control("read-aloud-speed")
-                                click_control("read-aloud-speed:1.25×")
-                                xdo("mousemove", "--sync", "100", "80"); pause()
-                                speed, stop = control_bounds("read-aloud-speed"), control_bounds("read-aloud-stop")
-                                assert abs((speed[3]-speed[1])-(stop[3]-stop[1])) <= 1, (speed, stop)
-                                assert speed[2]-speed[0] <= 64, speed
-                                picture = ImageGrab.grab(xdisplay=display).convert("RGB")
-                                x, y = round(speed[0]+3), round((speed[1]+speed[3])/2)
-                                background = picture.getpixel((round(speed[0]-2), y))
-                                assert max(abs(a-b) for a,b in zip(picture.getpixel((x,y)), background)) < 15
-                                capture("native-player-compact-" + ("dark" if dark else "light") + ".png")
-                                before = picture.crop(tuple(round(v) for v in speed))
-                                xdo("mousemove", "--sync", str(x+8), str(y)); pause()
-                                after = ImageGrab.grab(xdisplay=display).crop(tuple(round(v) for v in speed)).convert("RGB")
-                                assert sum(a != b for a,b in zip(pixel_data(before), pixel_data(after))) > 30
-                        at = time.monotonic()
-                        click_control("read-aloud-stop")
-                        wait_for(lambda: control_bounds("read-aloud-stop", required=False) is None,
-                                 "Stop did not dismiss the player", 1)
-                        disappeared(pid)
-                        assert time.monotonic()-at < 1.5
-                        # Text markers stand in for PCM here; audio tempo is checked with real samples.
-                        key("ctrl+comma")
-                        click_control("settings-page:Read aloud")
-                        click_control("settings-voice-speed")
-                        click_control("settings-voice-speed:Normal")
-                        key("Escape")
-                        mode_file.write_text("normal")
-                        played.unlink(missing_ok=True)
-                        at = time.monotonic()
-                        click_control("read-aloud-toolbar")
-                        wait_for(lambda: played.exists() and len(played.read_text().splitlines()) == 2,
-                                 "A later read was blocked behind the stopped worker", 4)
-                        assert played.read_text().splitlines() == ["First worker sentence.", "Second worker sentence."]
-                        wait_for(lambda: control_bounds("read-aloud-stop", required=False) is None,
-                                 "Normal playback did not finish", 3)
-                        results.append(f"{mode}: Stop dismissed the player and reaped the stuck child; a later read played exact sentences")
-                        restart(mode)
-                        click_control("read-aloud-toolbar")
-                        pid = child_pid()
-                        capture(f"native-speech-{mode}-before-exit.png")
-                        at = time.monotonic()
-                        confirm_quit()
-                        app.wait(timeout=3)
-                        disappeared(pid)
-                        assert time.monotonic()-at < 3
-                        results.append(f"{mode}: app exit completed within three seconds and the blocked child disappeared")
-                    assert note.read_bytes() == original
-                    results.append("The player speed is plain, compact and unfilled at the Stop control's height, with visible hover and its working popup in both schemes")
-                except Exception:
-                    capture("native-speech-failure-before-cleanup.png")
-                    raise
-                finally:
-                    if app.poll() is None:
-                        app.kill(); app.wait(timeout=3)
-                    if pids.exists():
-                        for value in pids.read_text().splitlines():
-                            process = Path("/proc") / value
-                            try:
-                                if str(voice).encode() in (process/"cmdline").read_bytes():
-                                    os.kill(int(value), signal.SIGKILL)
-                            except (FileNotFoundError, ProcessLookupError):
-                                pass
-                    voice.write_bytes(original_worker)
-                    mode_file.unlink(missing_ok=True)
-                    app = launch_app(launch_command)
-                    window = ready_window()
-                    open_note("Home")
-                    set_theme(True)
-
             def quiet_warning_checks():
                 # A folder the app cannot read warns once, small, in the status bar.
                 locked = fixture / "Locked folder"
@@ -11846,7 +11023,7 @@ int rename(const char *source, const char *destination) {
                     assert note.read_bytes() == original
                     results.append("A clean open file becoming unreadable warned once; replacing it with a directory produced a different read failure without another warning or an app action")
 
-                def startup_and_voice_failures():
+                def startup_failures():
                     nonlocal app, window
                     app.terminate()
                     app.wait(timeout=5)
@@ -11854,18 +11031,13 @@ int rename(const char *source, const char *destination) {
                     held = base / "quiet-held-history"
                     history.rename(held)
                     history.write_text("blocked history directory")
-                    previous = {name: environment.get(name) for name in ("PATH", "RUSTIDIAN_KOKORO_PYTHON", "RUSTIDIAN_KOKORO_MODEL", "RUSTIDIAN_KOKORO_VOICES", "RUSTIDIAN_READ_ALOUD_PLAYER")}
-                    model, voices = base / "quiet-model.onnx", base / "quiet-voices.bin"
-                    model.touch()
-                    voices.touch()
+                    previous = {"PATH": environment.get("PATH")}
                     bin_dir = base / "quiet-bin"
                     bin_dir.mkdir()
                     agent = bin_dir / "elpis"
                     agent.write_text("#!/bin/sh\nexec sleep 90\n")
                     agent.chmod(0o755)
-                    environment.update(RUSTIDIAN_KOKORO_PYTHON="/usr/bin/false", RUSTIDIAN_KOKORO_MODEL=str(model),
-                                       RUSTIDIAN_KOKORO_VOICES=str(voices), RUSTIDIAN_READ_ALOUD_PLAYER=str(base / "no-quiet-player"),
-                                       PATH=str(bin_dir) + ":/usr/bin:/bin")
+                    environment["PATH"] = str(bin_dir) + ":/usr/bin:/bin"
                     try:
                         app = launch_app(launch_command)
                         window = ready_window()
@@ -11876,35 +11048,6 @@ int rename(const char *source, const char *destination) {
                             command("Refresh vault")
                             assert not control_bounds("error-notice", required=False), "History initialization kept refilling the notice"
                         results.append("Failed history initialization at startup warned once and remained silent through later frames and three rescans")
-                        open_note("Home")
-                        click_control("read-aloud-toolbar")
-                        small_notice()
-                        assert "audio player" in message(), message()
-                        assert not control_bounds("read-aloud-player", required=False)
-                        assert not control_bounds("read-aloud-error-close", required=False)
-                        capture("native-quiet-errors-read-aloud.png")
-                        faded()
-                        results.append("A real read-aloud process failure used the status strip and expired without leaving a floating player")
-                        command("Open settings")
-                        click_control("settings-page:Read aloud")
-                        voice_path = base / "state/rustidian/voice.json"
-                        voice_bytes = voice_path.read_bytes() if voice_path.exists() else None
-                        if voice_path.exists():
-                            voice_path.unlink()
-                        voice_path.mkdir()
-                        try:
-                            click_control("settings-voice-speed")
-                            click_control("settings-voice-speed:1.25×")
-                            small_notice()
-                            capture("native-quiet-errors-voice-settings.png")
-                            faded()
-                            assert control_bounds("settings-voice-speed")
-                        finally:
-                            voice_path.rmdir()
-                            if voice_bytes is not None:
-                                voice_path.write_bytes(voice_bytes)
-                            key("Escape")
-                        results.append("A failed local-voice setting write warned once outside Settings and expired without closing it")
                         # Start the external plugin normally. Limit only its ability to
                         # create a second terminal, leaving the host and first chat intact.
                         import resource
@@ -11983,7 +11126,7 @@ int rename(const char *source, const char *destination) {
                             click_control("error-dismiss")
 
                 run_checks([missing_embed, settings_failure, consecutive_errors, hovered_notice, background_during_action, narrow_notice, background_vault_failure, recovery_failure, workspace_failure,
-                            external_change, failed_save, template_failure, background_tab_reloads, startup_and_voice_failures, exhausted_watch_limit], retain, count_checks=lambda: len(results))
+                            external_change, failed_save, template_failure, background_tab_reloads, startup_failures, exhausted_watch_limit], retain, count_checks=lambda: len(results))
 
             def background_io_checks():
                 # Real disk syscalls are held by the fixture library; no application test flag.
@@ -12243,300 +11386,6 @@ int rename(const char *source, const char *destination) {
                 if not current: click_control("settings-autosave")
                 key("Escape")
                 open_note("Home")
-
-            def dictation_checks():
-                nonlocal app, window
-                click_control("button:File explorer")
-                close_tabs()
-                note = fixture / "Dictation test.md"
-                note.write_text("First line.\n")
-                command("Refresh vault")
-                open_note("Dictation test")
-                assert_note_toolbar_alignment()
-                command("Live preview")
-                click_control("editor")
-                key("ctrl+End")
-                click_control("dictation-toolbar")
-                time.sleep(.5)
-                click_control("dictation-toolbar")
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline:
-                    key("ctrl+s")
-                    if note.read_text() == "First line.\n dictated text":
-                        break
-                    time.sleep(.2)
-                assert note.read_bytes() == b"First line.\n dictated text", note.read_bytes()
-                key("ctrl+z")
-                key("ctrl+s")
-                pause()
-                assert note.read_bytes() == b"First line.\n", note.read_bytes()
-                results.append("Dictation inserted at the caret as one undoable edit and saved the exact note bytes")
-
-                command("Reading view")
-                click_control("dictation-toolbar")
-                control_bounds("view-mode:Live preview")
-                time.sleep(.5)
-                click_control("dictation-toolbar")
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline:
-                    key("ctrl+s")
-                    if note.read_bytes() == b"First line.\n dictated text":
-                        break
-                    time.sleep(.2)
-                assert note.read_bytes() == b"First line.\n dictated text", note.read_bytes()
-                results.append("The Reading view microphone switched to Live preview and dictated at the end")
-
-                # Remove the two local engines in this disposable environment. The same
-                # key must serve both fallbacks, but a restored local choice must win.
-                import base64
-                import io
-                import threading
-                import wave
-
-                key("ctrl+z")
-                key("ctrl+s")
-                assert note.read_bytes() == b"First line.\n"
-                recorder_children = base / "recorder-children"
-                child_count = len(recorder_children.read_text().splitlines())
-                click_control("dictation-toolbar")
-                deadline = time.monotonic() + 5
-                while len(recorder_children.read_text().splitlines()) == child_count and time.monotonic() < deadline:
-                    time.sleep(.05)
-                child_ids = recorder_children.read_text().splitlines()
-                assert len(child_ids) == child_count + 1
-                child_pid = int(child_ids[-1])
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:dictation");key("Escape")
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    try:
-                        child_state = (Path(f"/proc/{child_pid}/stat").read_text().rsplit(")", 1)[1].split()[0])
-                    except FileNotFoundError:
-                        child_state = "gone"
-                    if child_state in ("gone", "Z", "X"):
-                        break
-                    time.sleep(.05)
-                assert child_state in ("gone", "Z", "X"), "The recorder wrapper's microphone child survived disable"
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:dictation");key("Escape")
-                assert note.read_bytes() == b"First line.\n"
-                results.append("Disabling Speech to text stopped a recording and the fake recorder wrapper's child, without changing the note")
-                transcriber = base / "fake-transcriber"
-                voice_model = base / "kokoro.onnx"
-                disabled_transcriber = base / "fake-transcriber.disabled"
-                disabled_voice_model = base / "kokoro.onnx.disabled"
-                transcriber.rename(disabled_transcriber)
-                voice_model.rename(disabled_voice_model)
-                server_thread = threading.Thread(target=transcription_server.serve_forever, daemon=True)
-                server_thread.start()
-                canary = "sk-test-dictation-canary"
-
-                def wait_for(predicate, message):
-                    deadline = time.monotonic() + 10
-                    while not predicate():
-                        assert time.monotonic() < deadline, message
-                        time.sleep(.1)
-
-                first_hosted_dictation = [True]
-                def record_and_save(expected):
-                    click_control("editor")
-                    key("ctrl+End")
-                    click_control("dictation-toolbar")
-                    if first_hosted_dictation[0]:
-                        control_bounds("voice-fallback-use-openrouter")
-                        first_hosted_dictation[0] = False
-                    if control_bounds("voice-fallback-use-openrouter", required=False):
-                        before_choice = len(transcription_requests)
-                        capture("native-dictation-paid-choice.png")
-                        assert control_bounds("voice-fallback-setup")
-                        time.sleep(.4)
-                        assert len(transcription_requests) == before_choice, "Dictation sent a request before the user chose OpenRouter"
-                        click_control("voice-fallback-setup")
-                        wait_for(lambda: (reports / "browser-requests.txt").exists() and "WhisperType" in (reports / "browser-requests.txt").read_text(), "WhisperType setup was not offered")
-                        assert len(transcription_requests) == before_choice
-                        click_control("dictation-toolbar")
-                        assert len(transcription_requests) == before_choice, "Dictation sent a request before consent on retry"
-                        click_control("voice-fallback-use-openrouter")
-                        state = json.loads((base / "state/rustidian/voice.json").read_text())
-                        assert state["dictation_backend"] == "OpenRouter"
-                        results.append("Missing WhisperType sent no request before consent; setup opened its guide and OpenRouter was remembered")
-                    time.sleep(.5)
-                    click_control("dictation-toolbar")
-                    def saved():
-                        key("ctrl+s")
-                        return note.read_bytes() == expected
-                    wait_for(saved, "Dictated text was not inserted and saved")
-
-                try:
-                    click_control("read-aloud-toolbar")
-                    control_bounds("settings-voice-setup")
-                    control_bounds("settings-voice-key-focused")
-                    capture("native-voice-setup-speaker.png")
-                    key("Escape")
-
-                    click_control("dictation-toolbar")
-                    control_bounds("settings-voice-setup")
-                    control_bounds("settings-voice-key-focused")
-                    capture("native-voice-setup-microphone.png")
-                    # Typing without a click proves the key field has keyboard focus.
-                    type_text(canary)
-                    click_control("settings-voice-endpoint")
-                    key("ctrl+a")
-                    type_text(audio_origin + "/api/v1/audio/speech")
-                    click_control("settings-voice-label")
-                    type_text("Test")
-                    click_control("settings-voice-save")
-                    click_control("settings-voice-session")
-                    control_bounds("settings-voice-disconnect:Test")
-                    key("Escape")
-                    results.append("Missing Kokoro and WhisperType opened the key field with the setup message; the key was kept for this session")
-
-                    for backend in ("Codex / ChatGPT",):
-                        command("Open settings")
-                        click_control("settings-page:Read aloud")
-                        click_control("settings-dictation-backend")
-                        click_control("settings-dictation-backend:" + backend)
-                        key("Escape")
-                        before_choice = len(transcription_requests)
-                        click_control("dictation-toolbar")
-                        control_bounds("voice-fallback-use-openrouter")
-                        control_bounds("voice-fallback-setup")
-                        assert len(transcription_requests) == before_choice, f"{backend} sent a request without consent"
-                        click_control("error-dismiss")
-                    command("Open settings")
-                    click_control("settings-page:Read aloud")
-                    click_control("settings-dictation-backend")
-                    click_control("settings-dictation-backend:Codex / ChatGPT")
-                    key("Escape")
-                    results.append("Codex dictation asked before using OpenRouter")
-
-                    played = base / "read-aloud.played"
-                    played_bytes = played.stat().st_size if played.exists() else 0
-                    click_control("read-aloud-toolbar")
-                    control_bounds("voice-fallback-use-openrouter")
-                    control_bounds("voice-fallback-setup")
-                    capture("native-read-aloud-paid-choice.png")
-                    assert not transcription_requests, "Read aloud sent a request before the user chose OpenRouter"
-                    click_control("voice-fallback-setup")
-                    wait_for(lambda: (reports / "browser-requests.txt").exists() and "kokoro-onnx" in (reports / "browser-requests.txt").read_text(), "Kokoro setup was not offered")
-                    assert not transcription_requests
-                    click_control("read-aloud-toolbar")
-                    assert not transcription_requests, "Read aloud sent a request before consent on retry"
-                    click_control("voice-fallback-use-openrouter")
-                    state = json.loads((base / "state/rustidian/voice.json").read_text())
-                    assert state["engine"] == "OpenRouter"
-                    results.append("Missing Kokoro sent no request before consent; setup opened its guide and OpenRouter was remembered")
-                    wait_for(lambda: any(path == "/api/v1/audio/speech" for path, _, _ in transcription_requests), "Missing Kokoro did not use hosted voice")
-                    speech = next(request for request in transcription_requests if request[0] == "/api/v1/audio/speech")
-                    assert speech[1] == "Bearer " + canary
-                    wait_for(lambda: played.exists() and played.stat().st_size > played_bytes, "Hosted voice was not played")
-                    capture("native-voice-fallback-playing.png")
-
-                    record_and_save(b"First line.\nhosted words")
-                    posted = [request for request in transcription_requests if request[0] == "/test-transcriptions"]
-                    assert len(posted) == 1 and posted[0][1] == "Bearer " + canary
-                    body = posted[0][2]
-                    assert body["model"] == "nvidia/parakeet-tdt-0.6b-v3" and body["language"] == "en"
-                    assert body["input_audio"]["format"] == "wav"
-                    with wave.open(io.BytesIO(base64.b64decode(body["input_audio"]["data"])), "rb") as recording:
-                        assert (recording.getnchannels(), recording.getsampwidth(), recording.getframerate()) == (1, 2, 16000)
-                        assert recording.readframes(160) == b"\0\0" * 160
-                    capture("native-dictation-hosted.png")
-                    key("ctrl+z")
-                    key("ctrl+s")
-                    assert note.read_bytes() == b"First line.\n"
-                    results.append("A missing local voice and transcriber used the selected account; hosted dictation sent the recorded WAV, inserted the response, and undid as one edit")
-
-                    disabled_transcriber.rename(transcriber)
-                    command("Open settings")
-                    click_control("settings-page:Read aloud")
-                    click_control("settings-dictation-backend")
-                    click_control("settings-dictation-backend:Codex / ChatGPT")
-                    key("Escape")
-                    before = len(transcription_requests)
-                    record_and_save(b"First line.\n dictated text")
-                    assert len(transcription_requests) == before, "A local preference sent a hosted request"
-                    key("ctrl+z")
-                    key("ctrl+s")
-                    assert note.read_bytes() == b"First line.\n"
-
-                    command("Open settings")
-                    click_control("settings-page:Read aloud")
-                    click_control("settings-dictation-backend")
-                    click_control("settings-dictation-backend:OpenRouter")
-                    click_control("settings-dictation-model")
-                    control_bounds("settings-dictation-model:test/model")
-                    click_control("settings-dictation-model:test/model")
-                    model_requests = [request for request in transcription_requests if request[0] == "/api/v1/models?output_modalities=transcription"]
-                    assert len(model_requests) == 1 and model_requests[0][1] is None
-                    capture("native-dictation-model.png")
-                    key("Escape")
-                    record_and_save(b"First line.\nhosted words")
-                    posted = [request for request in transcription_requests if request[0] == "/test-transcriptions"]
-                    assert len(posted) == 2 and posted[-1][2]["model"] == "test/model"
-                    results.append("With both routes available, the local choice stayed local and an explicit OpenRouter choice used the model picked from its catalog")
-
-                    # The fake server holds each response open until disabling the feature
-                    # closes the client connection; no paid provider or inference is used.
-                    key("ctrl+z");key("ctrl+s");pause()
-                    assert note.read_bytes() == b"First line.\n"
-                    speech_path = "/api/v1/audio/speech"
-                    audio_hold.add(speech_path)
-                    command("Read aloud: read note")
-                    assert audio_started[speech_path].wait(10), "Hosted speech did not reach the fake server"
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin:read-aloud");key("Escape")
-                    assert audio_closed[speech_path].wait(5), "Disabling Read aloud left its request open"
-                    assert not control_bounds("read-aloud-player", required=False)
-                    audio_hold.discard(speech_path)
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin:read-aloud");key("Escape")
-                    before_played = played.stat().st_size if played.exists() else 0
-                    command("Read aloud: read note")
-                    wait_for(lambda: played.exists() and played.stat().st_size > before_played,
-                             "Hosted speech did not play after re-enabling")
-                    command("Read aloud: stop")
-
-                    transcript_path = "/test-transcriptions"
-                    audio_hold.add(transcript_path)
-                    click_control("editor");key("ctrl+End")
-                    click_control("dictation-toolbar");time.sleep(.5);click_control("dictation-toolbar")
-                    assert audio_started[transcript_path].wait(10), "Hosted dictation did not reach the fake server"
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin:dictation");key("Escape")
-                    assert audio_closed[transcript_path].wait(5), "Disabling Speech to text left its request open"
-                    key("ctrl+s");assert note.read_bytes() == b"First line.\n"
-                    audio_hold.discard(transcript_path)
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin:dictation");key("Escape")
-                    record_and_save(b"First line.\nhosted words")
-                    key("ctrl+z");key("ctrl+s");assert note.read_bytes() == b"First line.\n"
-                    results.append("Disabling each hosted voice plugin closed its held loopback request; re-enabling restored playback and dictation without inserting cancelled text")
-
-                    # Losing the real host must cancel the plugin's in-flight request.
-                    audio_started[speech_path].clear();audio_closed[speech_path].clear()
-                    audio_hold.add(speech_path)
-                    command("Read aloud: read note")
-                    assert audio_started[speech_path].wait(10), "Hosted playback did not start before host termination"
-                    app.kill();app.wait(timeout=5)
-                    assert audio_closed[speech_path].wait(5), "A speech plugin kept its request open after the host exited"
-                    audio_hold.discard(speech_path)
-                    assert note.read_bytes() == b"First line.\n"
-                    app = launch_app(launch_command)
-                    window = ready_window()
-                    results.append("Killing the real host closed the installed speech plugin's held request without changing the note; the host reopened")
-
-                    leaks = [str(path) for path in base.rglob("*") if path.is_file() and canary.encode() in path.read_bytes()]
-                    leaks += [str(path) for path in reports.rglob("*") if path.is_file() and canary.encode() in path.read_bytes()]
-                    assert not leaks, f"The test key leaked into {leaks}"
-                finally:
-                    if disabled_transcriber.exists():
-                        disabled_transcriber.rename(transcriber)
-                    if disabled_voice_model.exists():
-                        disabled_voice_model.rename(voice_model)
-                    transcription_server.shutdown()
-                    server_thread.join(timeout=5)
-                    assert not server_thread.is_alive(), "The fake audio server did not stop"
 
             def explorer_order_checks():
                 # Masih (6 Nov): arrange files by dragging them between rows, and see each
@@ -13764,15 +12613,15 @@ int rename(const char *source, const char *destination) {
                 assert not control_bounds("ribbon-settings", required=False)
                 results.append("Added Settings, hid Home and emptied file tools. After restart the sidebar restored both groups directly.")
                 external = base / "External plugin"
-                shutil.copytree((ROOT / args.binary).parent / "plugins/dictation", external)
+                shutil.copytree((ROOT / args.binary).parent / "plugins/drawing", external)
                 manifest = external / "plugin.json"
                 metadata = json.loads(manifest.read_text())
                 metadata["version"]="1.0.0-external"
                 manifest.write_text(json.dumps(metadata))
                 command("Open settings")
                 click_control("settings-page:Plugins")
-                click_control("settings-plugin-delete:dictation")
-                pointer=base / "data/rustidian/plugins/dictation/active"
+                click_control("settings-plugin-delete:drawing")
+                pointer=base / "data/rustidian/plugins/drawing/active"
                 assert not pointer.exists()
                 for step in range(2):
                     click_control("plugin-import")
@@ -13782,28 +12631,28 @@ int rename(const char *source, const char *destination) {
                     assert not pointer.exists()
                     capture("package-review.png")
                     click_control("plugin-confirm")
-                    control_bounds("settings-plugin:dictation")
+                    control_bounds("settings-plugin:drawing")
                     assert pointer.read_text().strip()==metadata["version"]
                     key("Escape")
-                    control_bounds("dictation-toolbar")
+                    control_bounds("button:New Excalidraw drawing")
                     command("Open settings")
                     click_control("settings-page:Plugins")
                     switches = [control_bounds(f"settings-plugin:{name}") for name in
-                                ("drawing", "read-aloud", "dictation", "agent")]
+                                ("drawing", "agent")]
                     assert max(bounds[2] for bounds in switches) - min(bounds[2] for bounds in switches) <= 1, switches
                     capture("package-switches.png")
-                    click_control("settings-plugin-more:dictation")
-                    control_bounds("settings-plugin-update:dictation")
+                    click_control("settings-plugin-more:drawing")
+                    control_bounds("settings-plugin-update:drawing")
                     capture("plugin-management.png")
-                    click_control("settings-plugin-more:dictation")
+                    click_control("settings-plugin-more:drawing")
                     if step == 0:
-                        click_control("settings-plugin:dictation")
-                        click_control("settings-plugin-delete:dictation")
+                        click_control("settings-plugin:drawing")
+                        click_control("settings-plugin-delete:drawing")
                         assert not pointer.exists()
                 assert (fixture / "Home.md").read_bytes()==original
-                results.append("The app imported a separate Dictation package after confirmation, showed its control and reinstalled it after disable and uninstall")
+                results.append("The app imported a separate Drawboard package after confirmation, showed its control and reinstalled it after disable and uninstall")
 
-                disabled = ["dictation", "drawing", "read-aloud"]
+                disabled = ["drawing"]
                 for name in disabled:
                     click_control(f"settings-plugin:{name}")
                 key("Escape")
@@ -13814,7 +12663,7 @@ int rename(const char *source, const char *destination) {
                 choices = json.loads((base / "state/rustidian/plugins.json").read_text())
                 assert sorted(choices["disabled"]) == disabled and not choices["removed"], choices
                 control_bounds("toggle-agent")
-                assert not control_bounds("dictation-toolbar", required=False)
+                assert not control_bounds("button:New Excalidraw drawing", required=False)
                 for dark in (True, False):
                     set_theme(dark)
                     command("Open settings")
@@ -13979,8 +12828,8 @@ int rename(const char *source, const char *destination) {
                 results.append("Zoom kept the slider stationary during a drag and saved an intermediate value on release")
 
                 # Stage an older package in the disposable profile, never the user's plugin store.
-                bundle = (ROOT / args.binary).parent / "plugins/dictation"
-                previous = base / "previous-dictation"
+                bundle = (ROOT / args.binary).parent / "plugins/drawing"
+                previous = base / "previous-drawing"
                 shutil.copytree(bundle, previous)
                 manifest = previous / "plugin.json"
                 metadata = json.loads(manifest.read_text())
@@ -13989,19 +12838,19 @@ int rename(const char *source, const char *destination) {
                 manifest.write_text(json.dumps(metadata))
                 subprocess.run([str(ROOT / args.binary), "--install-plugin", str(previous)],
                                env=environment, check=True, timeout=10)
-                pointer = base / "data/rustidian/plugins/dictation/active"
+                pointer = base / "data/rustidian/plugins/drawing/active"
                 assert pointer.read_text().strip() == "0.0.1-test"
                 command("Open settings")
                 click_control("settings-page:Plugins", scale=applied)
-                click_control("settings-plugin:dictation", scale=applied)
-                click_control("settings-plugin-update:dictation", scale=applied)
+                click_control("settings-plugin:drawing", scale=applied)
+                click_control("settings-plugin-update:drawing", scale=applied)
                 assert pointer.read_text().strip() == bundled_version
-                click_control("settings-plugin-more:dictation", scale=applied)
-                control_bounds("settings-plugin-delete:dictation")
-                assert not control_bounds("settings-plugin-update:dictation", required=False)
-                click_control("settings-plugin-more:dictation", scale=applied)
+                click_control("settings-plugin-more:drawing", scale=applied)
+                control_bounds("settings-plugin-delete:drawing")
+                assert not control_bounds("settings-plugin-update:drawing", required=False)
+                click_control("settings-plugin-more:drawing", scale=applied)
                 key("Escape")
-                assert not control_bounds("dictation-toolbar", required=False)
+                assert not control_bounds("button:New Excalidraw drawing", required=False)
                 assert note.read_text() == source
                 results.append("Updating a disabled plugin selected the bundled version without enabling it or editing the note")
 
@@ -14167,7 +13016,7 @@ int rename(const char *source, const char *destination) {
                 drawing_bytes=drawing_sample.read_bytes()
                 assert control_bounds("drawing-canvas")
                 command("Open settings");click_control("settings-page:Plugins")
-                for plugin in ("drawing","read-aloud","dictation","agent"):
+                for plugin in ("drawing","agent"):
                     assert control_bounds("settings-plugin:"+plugin), plugin
                 capture("native-settings-plugin-catalog.png")
                 key("Escape")
@@ -14214,25 +13063,6 @@ int rename(const char *source, const char *destination) {
                     assert note.read_text()==original and drawing_sample.read_bytes()==drawing_bytes
                 results.append("The Agent sidebar tab offered Disable and Uninstall; both removed its controls and Settings restored them without changing note or drawing bytes")
 
-                def right_click_disable(icon,plugin):
-                    click_control(icon,"3")
-                    bounds=control_bounds("plugin-disable:"+plugin)
-                    assert control_bounds("plugin-remove:"+plugin)
-                    assert 35<=bounds[2]-bounds[0]<=130 and bounds[3]-bounds[1]<=32,bounds
-                    capture(f"native-settings-plugin-{plugin}-disable-menu.png")
-                    click_control("plugin-disable:"+plugin,hold=.15)
-                    assert not control_bounds(icon,required=False)
-                    assert plugin in json.loads(plugins_state.read_text())["disabled"]
-                    command("Open settings");click_control("settings-page:Plugins")
-                    click_control("settings-plugin:"+plugin);key("Escape")
-                    assert control_bounds(icon)
-                    assert plugin not in json.loads(plugins_state.read_text())["disabled"]
-
-                right_click_disable("read-aloud-toolbar","read-aloud")
-                right_click_disable("dictation-toolbar","dictation")
-                capture("native-settings-plugin-toolbar-right-click-restored.png")
-                results.append("Right-clicking the Read aloud and Dictation icons showed the same compact Disable menu; each toolbar icon disappeared immediately and was re-enabled from Settings → Plugins")
-
                 def right_click_remove(icon,plugin):
                     click_control(icon,"3")
                     assert control_bounds("plugin-disable:"+plugin)
@@ -14245,64 +13075,10 @@ int rename(const char *source, const char *destination) {
                     assert control_bounds(icon)
                     assert plugin not in json.loads(plugins_state.read_text())["removed"]
                 for icon,plugin in (("toggle-agent","agent"),
-                                    ("button:New Excalidraw drawing","drawing"),
-                                    ("read-aloud-toolbar","read-aloud"),
-                                    ("dictation-toolbar","dictation")):
+                                    ("button:New Excalidraw drawing","drawing")):
                     right_click_remove(icon,plugin)
                 assert drawing_sample.read_bytes()==drawing_bytes and note.read_text()==original
-                results.append("All four plugin icons offered Disable and Uninstall; uninstall and install restored each control without changing the note or drawing")
-
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:dictation")
-                click_control("settings-plugin:read-aloud")
-                assert not control_bounds("settings-page:Read aloud",required=False)
-                click_control("settings-page:Hotkeys")
-                assert not control_bounds("settings-hotkey-floating-read-aloud",required=False)
-                click_control("settings-page:Plugins")
-                click_control("settings-plugin:dictation")
-                click_control("settings-page:Speech to text")
-                assert control_bounds("settings-dictation-backend")
-                assert not control_bounds("settings-voice-engine",required=False)
-                key("Escape")
-                assert control_bounds("dictation-toolbar")
-                assert not control_bounds("read-aloud-toolbar",required=False)
-                key("ctrl+p");type_text("Read aloud")
-                assert not control_bounds("command:Read aloud: read note",required=False)
-                key("Escape")
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:dictation")
-                click_control("settings-plugin:read-aloud")
-                click_control("settings-page:Read aloud")
-                assert control_bounds("settings-voice-engine")
-                assert not control_bounds("settings-dictation-backend",required=False)
-                click_control("settings-page:Hotkeys")
-                assert control_bounds("settings-hotkey-floating-read-aloud")
-                key("Escape")
-                assert control_bounds("read-aloud-toolbar")
-                assert not control_bounds("dictation-toolbar",required=False)
-                key("ctrl+p");type_text("Read aloud")
-                assert control_bounds("command:Read aloud: read note")
-                key("Escape")
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:read-aloud")
-                key("Escape")
-                assert not control_bounds("dictation-toolbar",required=False)
-                assert not control_bounds("read-aloud-toolbar",required=False)
-                key("ctrl+p");type_text("Read aloud")
-                assert not control_bounds("command:Read aloud: read note",required=False)
-                key("Escape")
-                saved=json.loads(plugins_state.read_text())
-                assert "dictation" in saved["disabled"] and "read-aloud" in saved["disabled"]
-                command("Open settings");click_control("settings-page:Plugins")
-                click_control("settings-plugin:dictation")
-                click_control("settings-plugin:read-aloud")
-                key("Escape")
-                assert control_bounds("dictation-toolbar")
-                assert control_bounds("read-aloud-toolbar")
-                key("ctrl+p");type_text("Read aloud")
-                assert control_bounds("command:Read aloud: read note")
-                key("Escape")
-                results.append("Settings → Plugins hid and restored each voice feature's controls, settings, hotkeys and commands independently")
+                results.append("Both plugin icons offered Disable and Uninstall; uninstall and install restored each control without changing the note or drawing")
 
                 assert control_bounds("button:New Excalidraw drawing")
                 command("Open settings");click_control("settings-page:Plugins")
@@ -21081,21 +19857,6 @@ int rename(const char *source, const char *destination) {
                 (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2)+"\n")
                 print(json.dumps({"status": "passed", "checks": len(results), "section": "file-move"}))
                 return
-            if args.section == "voice-account":
-                voice_account_checks()
-                (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2)+"\n")
-                print(json.dumps({"status": "passed", "checks": len(results), "section": "voice-account"}))
-                return
-            if args.section == "read-aloud":
-                read_aloud_checks()
-                (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2)+"\n")
-                print(json.dumps({"status": "passed", "checks": len(results), "section": "read-aloud"}))
-                return
-            if args.section == "dictation":
-                dictation_checks()
-                (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2)+"\n")
-                print(json.dumps({"status": "passed", "checks": len(results), "section": "dictation"}))
-                return
             if args.section == "explorer-order":
                 explorer_order_checks()
                 (reports / "gui-results.json").write_text(json.dumps({"checks": results, "status": "passed"}, indent=2)+"\n")
@@ -21837,8 +20598,6 @@ int rename(const char *source, const char *destination) {
                 file_move_checks,
                 drag_move_checks,
                 explorer_order_checks,
-                read_aloud_checks,
-                dictation_checks,
                 task_checks,
                 task_clip_checks,
                 essential_checks,
@@ -21943,8 +20702,6 @@ int rename(const char *source, const char *destination) {
                 window_manager.wait(timeout=5)
             if unicode_keyboard is not None:
                 unicode_keyboard.close()
-            if transcription_server is not None:
-                transcription_server.server_close()
             server.terminate()
             server.wait(timeout=5)
             xvfb_log.close()

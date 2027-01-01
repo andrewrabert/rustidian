@@ -50,20 +50,19 @@ The launch figures are medians from ten warm starts with matching 100-note folde
 | [Search and explore](#explore-your-notes) | Quick search, embedded queries, local and global graphs, filters, color groups and animated history |
 | [Draw and diagram](#drawboard) | Editable Excalidraw files, region fills, alignment tools, charts from tables, Mermaid and equations |
 | [Work with an agent](#native-plugins) | Open Codex, Claude Code or Elpis beside your notes with **Ctrl+Shift+A** |
-| [Listen and dictate](#listen-and-dictate) | Read a selection aloud with a local or hosted voice, or dictate at the cursor using online transcription |
 | [Customize the workspace](#make-it-yours) | Saved layouts, draggable tabs, configurable shortcuts, eight built-in palettes, custom colors and system appearance |
 | [Protect edits](#compatibility) | Autosave, recovery, conflict detection and the option to save a separate copy |
-| [Extend the app](#how-rustidian-works) | Four native plugins run in separate processes and can be updated or rolled back independently |
+| [Extend the app](#how-rustidian-works) | Two native plugins run in separate processes and can be updated or rolled back independently |
 
 **Coming from Obsidian?** Keep Obsidian handy for Canvas, Bases and community plugins. [Check compatibility before switching](docs/PARITY.md).
 
 ## How Rustidian works
 
-This diagram was drawn in Drawboard. The desktop app indexes links, watches the folder and writes changes to disk. Drawboard and Agent send their interface back to the app. The voice plugins exchange playback and transcription messages.
+This diagram was drawn in Drawboard. The desktop app indexes links, watches the folder and writes changes to disk. Drawboard and Agent send their interface back to the app.
 
 Follow the pink arrows from **Workspace** to **Vault folder** to see how a note gets saved. The green arrows show how Rustidian picks up changes you make in another editor.
 
-![Rustidian system architecture. The desktop app owns the vault index and writes notes to disk. Drawboard, Agent, Read aloud and Speech to text each run in a separate process.](docs/images/rustidian-architecture.png)
+![Rustidian system architecture. The desktop app owns the vault index and writes notes to disk. Drawboard and Agent each run in a separate process.](docs/images/rustidian-architecture.png)
 
 [Full-size image](docs/images/rustidian-architecture.png) · [Plugin guide](docs/NATIVE_PLUGINS.md)
 
@@ -110,31 +109,11 @@ Press **Ctrl+P** and choose **Open graph view**. In **Settings → Filters**, pi
 
 For one note, choose **Open local graph**. Raise **Depth** to follow links further. At depth one, turn off **Outgoing links** to see which notes point here.
 
-## Listen and dictate
-
-In **Settings → Plugins**, install **Read aloud**, **Speech to text** or both.
-
-### Read aloud
-
-Choose [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) or Qwen for local playback. For a hosted voice, use your own [OpenRouter](https://openrouter.ai) key.
-
-Select a passage and press **Ctrl+Shift+R**. Hover over a heading to hear its section, or use the toolbar speaker for the entire note. Change the speed or jump back to the passage you're hearing.
-
-https://github.com/user-attachments/assets/ffa86f67-2869-4b31-a748-9938c9ab750f
-
-### Speech to text
-
-**Dictation sends your recording to an online service.** Check which provider you selected before you record. Rustidian sends the audio to OpenRouter or uses [WhisperType](https://github.com/MasihMoafi/WhisperType#recordings-and-privacy) to send it to Codex.
-
-Put the cursor where the words belong. Click the microphone, speak and click again. The transcript appears there. One Undo removes the entire dictation.
-
-https://github.com/user-attachments/assets/f63fccee-77ce-4d7c-96f2-584041b21f45
-
 ## Native plugins
 
 Have a Rust backend that needs a user interface? [Build a custom sidebar panel](docs/SIDEBAR_PLUGIN.md) with the word-count example.
 
-On Linux, install **Agent**, **Drawboard**, **Read aloud** or **Speech to text** in **Settings → Plugins**. Each runs with your account’s permissions. [Update or roll back one plugin](docs/NATIVE_PLUGINS.md) while keeping your notes and settings.
+On Linux, install **Agent** or **Drawboard** in **Settings → Plugins**. Each runs with your account’s permissions. [Update or roll back one plugin](docs/NATIVE_PLUGINS.md) while keeping your notes and settings.
 
 ## Compatibility
 

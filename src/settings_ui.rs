@@ -51,11 +51,10 @@ pub(super) enum Page {
     Templates,
     Unique,
     Recovery,
-    ReadAloud,
 }
 
 impl Page {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Interface,
         Self::Editor,
@@ -67,7 +66,6 @@ impl Page {
         Self::Templates,
         Self::Unique,
         Self::Recovery,
-        Self::ReadAloud,
     ];
 
     fn label(self) -> &'static str {
@@ -83,7 +81,6 @@ impl Page {
             Self::Templates => "Templates",
             Self::Unique => "Unique note creator",
             Self::Recovery => "File recovery",
-            Self::ReadAloud => "Read aloud",
         }
     }
 
@@ -99,16 +96,13 @@ impl Page {
             Self::Files => "files and links automatically update move folder trash default vault",
             Self::Hotkeys => "hotkeys keyboard shortcuts commands",
             Self::Plugins => {
-                "plugins custom panel sidebar core features drawboard drawing excalidraw read aloud speech to text dictation whisper agent terminal enable disable add remove install uninstall"
+                "plugins custom panel sidebar core features drawboard drawing excalidraw agent terminal enable disable add remove install uninstall"
             }
             Self::Home => "home note start dashboard path",
             Self::Daily => "daily notes date format folder template new file location",
             Self::Templates => "templates date time format folder location",
             Self::Unique => "unique notes prefix format folder template new file location",
             Self::Recovery => "file recovery snapshots history interval length days",
-            Self::ReadAloud => {
-                "read aloud voice speech tts dictation transcription whisper kokoro openrouter key account login"
-            }
         };
         query.split_whitespace().all(|word| terms.contains(word))
     }
@@ -220,9 +214,6 @@ impl NotesApp {
         let plugin = crate::plugins::built_in_plugin(id)
             .ok_or_else(|| format!("Unknown built-in plugin: {id}"))?;
         self.plugins.load_built_in(plugin)?;
-        if id == "read-aloud" {
-            crate::read_aloud_service::install(&self.ctx);
-        }
         Ok(())
     }
 
@@ -231,16 +222,6 @@ impl NotesApp {
             self.right_tab = 0;
         }
         self.plugins.unload(id);
-        if id == "dictation" {
-            self.dictation_target = None;
-        }
-        if matches!(
-            (id, self.voice_fallback.as_ref()),
-            ("dictation", Some(VoiceFallback::Dictation))
-                | ("read-aloud", Some(VoiceFallback::Speech(_)))
-        ) {
-            self.voice_fallback = None;
-        }
     }
 
     pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) {
@@ -329,20 +310,6 @@ impl NotesApp {
         self.error = None;
         self.persist_session();
         self.ctx.request_repaint();
-    }
-
-    fn settings_page_available(&self, page: Page) -> bool {
-        page != Page::ReadAloud
-            || self.plugins.is_loaded("read-aloud")
-            || self.plugins.is_loaded("dictation")
-    }
-
-    fn settings_page_label(&self, page: Page) -> &'static str {
-        if page == Page::ReadAloud && !self.plugins.is_loaded("read-aloud") {
-            "Speech to text"
-        } else {
-            page.label()
-        }
     }
 
     fn editor_settings(&mut self, ui: &mut egui::Ui) -> bool {
@@ -618,11 +585,9 @@ impl NotesApp {
                             crate::ui_probe::record(ctx, "dialog-input-focused", input.rect);
                         }
                         let query = self.dialog_input.to_lowercase();
-                        if (!self.settings_page.matches(&query)
-                            || !self.settings_page_available(self.settings_page))
-                            && let Some(page) = Page::ALL.into_iter().find(|page| {
-                                self.settings_page_available(*page) && page.matches(&query)
-                            })
+                        if !self.settings_page.matches(&query)
+                            && let Some(page) =
+                                Page::ALL.into_iter().find(|page| page.matches(&query))
                         {
                             self.settings_page = page;
                         }
@@ -636,8 +601,8 @@ impl NotesApp {
                                         ui.weak("Options");
                                         ui.add_space(crate::theme::space::XS);
                                     }
-                                    if self.settings_page_available(page) && page.matches(&query) {
-                                        let label = self.settings_page_label(page);
+                                    if page.matches(&query) {
+                                        let label = page.label();
                                         let response = navigation_row(
                                             ui,
                                             page,
@@ -664,16 +629,14 @@ impl NotesApp {
                 ui.add_space(crate::theme::space::XL);
                 let button = theme::dialog_header(
                     ui,
-                    self.settings_page_label(self.settings_page),
+                    self.settings_page.label(),
                     "Close settings",
                 );
                 crate::ui_probe::record(ctx, "settings-close", button.rect);
                 *close |= button.clicked();
                 ui.add_space(crate::theme::space::M);
                 let query = self.dialog_input.to_lowercase();
-                if !self.settings_page_available(self.settings_page)
-                    || !self.settings_page.matches(&query)
-                {
+                if !self.settings_page.matches(&query) {
                     ui.weak("No settings found.");
                     return;
                 }
@@ -923,7 +886,6 @@ impl NotesApp {
                                 }
                             }
                             Page::Hotkeys => {
-                                let before_voice = self.voice.clone();
                                 row(ui, "Move within a table", "", |ui| {
                                     ui.weak("Ctrl+arrow keys or Ctrl+H/J/K/L");
                                     false
@@ -933,17 +895,7 @@ impl NotesApp {
                                     if !self.plugin_command_available(command.name) {
                                         continue;
                                     }
-                                    if command.name == "Read aloud: toggle floating button" {
-                                        voice_shortcut_text(
-                                            ui,
-                                            command.name,
-                                            "Hide or show the floating read aloud button.",
-                                            "settings-hotkey-floating-read-aloud",
-                                            &mut self.voice.toggle_floating_button_shortcut,
-                                            "Ctrl+R",
-                                        );
-                                        ui.separator();
-                                    } else if !command.shortcut.is_empty() {
+                                    if !command.shortcut.is_empty() {
                                         row(ui, command.name, "", |ui| {
                                             if command.shortcut == "Delete" {
                                                 ui.weak("Delete");
@@ -954,16 +906,6 @@ impl NotesApp {
                                         });
                                         ui.separator();
                                     }
-                                }
-                                if self.voice != before_voice
-                                    && let Some(base) = rustidian::voice_account::state_base()
-                                    && let Err(error) = self.voice.save(&base)
-                                    && !super::voice_ui::reload_voice_settings_on_conflict(
-                                        &mut self.voice,
-                                        &error,
-                                    )
-                                {
-                                    self.voice = before_voice;
                                 }
                             }
                             Page::Plugins => {
@@ -1074,7 +1016,6 @@ impl NotesApp {
                                     "YYYYMMDDHHmm",
                                 );
                             }
-                            Page::ReadAloud => self.voice_settings(ui),
                             Page::Recovery => {
                                 changed |= row(
                                     ui,
@@ -1237,37 +1178,6 @@ fn row(
     changed.inner
 }
 
-/// The settings row layout, for the Read aloud page (`voice_ui`).
-pub(super) fn voice_row(
-    ui: &mut egui::Ui,
-    title: &str,
-    description: &str,
-    control: impl FnOnce(&mut egui::Ui) -> bool,
-) -> bool {
-    row(ui, title, description, control)
-}
-
-pub(super) fn voice_toggle(
-    ui: &mut egui::Ui,
-    title: &str,
-    description: &str,
-    id: &str,
-    value: &mut bool,
-) -> bool {
-    toggle(ui, title, description, id, value)
-}
-
-pub(super) fn voice_shortcut_text(
-    ui: &mut egui::Ui,
-    title: &str,
-    description: &str,
-    id: &str,
-    value: &mut String,
-    hint: &str,
-) -> bool {
-    text(ui, title, description, id, value, hint)
-}
-
 /// Searching settings scrolls the first matching row into view, once per query.
 fn reveal_match(ui: &egui::Ui, title: &str, rect: egui::Rect) {
     let (query, shown): (String, Option<String>) = ui.ctx().data(|data| {
@@ -1415,7 +1325,6 @@ fn navigation_row(ui: &mut egui::Ui, page: Page, label: &str, selected: bool) ->
         Page::Templates => Icon::Templates,
         Page::Unique => Icon::NewNote,
         Page::Recovery => Icon::Recovery,
-        Page::ReadAloud => Icon::Reading,
     };
     theme::icon_image(icon, ui.visuals().weak_text_color()).paint_at(
         ui,

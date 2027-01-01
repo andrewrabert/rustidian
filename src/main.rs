@@ -3,8 +3,6 @@ mod callout_ui;
 mod code_ui;
 mod css_reader;
 mod diagrams;
-mod dictation_service;
-mod dictation_wire;
 mod editor_ui;
 mod explorer_selection;
 mod file_move_ui;
@@ -27,20 +25,15 @@ mod notices;
 mod page_pan;
 mod page_preview;
 mod paged_ui;
-#[allow(dead_code)] // Shared subprocess support; service binaries use Job.
 mod plugin_job;
 mod plugin_packages;
 mod plugin_protocol;
 mod plugin_repaint;
-mod plugin_rpc;
 mod plugin_settings;
 mod plugin_surface;
 mod plugins;
 mod preview;
 mod properties_ui;
-mod read_aloud;
-mod read_aloud_service;
-mod read_aloud_wire;
 mod recovery_ui;
 mod session;
 mod svg_loader;
@@ -326,6 +319,5 @@ fn main() -> eframe::Result {
     // The socket file stays: the next launch finds nobody listening on it and
     // replaces it. Removing it here could remove a newer window's socket.
     // The window is gone; an agent that ignores SIGTERM still gets its SIGKILL.
-    read_aloud_service::wait_for_closing();
     result
 }

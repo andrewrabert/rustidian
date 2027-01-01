@@ -114,8 +114,6 @@ pub mod space {
     pub const SCROLL_GAP: f32 = S;
     pub const SCROLL_WIDTH: f32 = 6.0;
     pub const SETTINGS_CONTROL_WIDTH: f32 = 180.0;
-    pub const PLAYER_MIN_WIDTH: f32 = 220.0;
-    pub const PLAYER_MAX_WIDTH: f32 = 400.0;
 
     pub fn margin(horizontal: f32, vertical: f32) -> eframe::egui::Margin {
         eframe::egui::Margin::symmetric(horizontal as i8, vertical as i8)
@@ -1584,13 +1582,6 @@ pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::popup(&ctx.global_style())
         .inner_margin(space::margin(space::XL, space::XL))
         .corner_radius(radius::DIALOG)
-}
-
-/// A small floating card, like Obsidian's notices.
-pub fn notice_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::popup(&ctx.global_style())
-        .inner_margin(space::margin(space::M, space::M))
-        .corner_radius(radius::CARD)
 }
 
 pub fn dialog_header(ui: &mut egui::Ui, title: &str, close_label: &str) -> egui::Response {

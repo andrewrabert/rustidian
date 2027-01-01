@@ -5,7 +5,7 @@ import os
 
 def check_plugins(source, installed):
     plugins = source.parent / 'plugins'
-    expected = {'drawing', 'agent', 'dictation', 'read-aloud'}
+    expected = {'drawing', 'agent'}
     assert {p.name for p in (installed / 'plugins').iterdir()} == expected
     for name in expected:
         executable = f'rustidian-{name}-plugin'
