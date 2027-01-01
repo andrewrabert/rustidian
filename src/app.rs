@@ -7,6 +7,8 @@ mod plugin_import;
 #[path = "sidebar_layout.rs"]
 mod sidebar_layout;
 use sidebar_layout::Strip;
+#[path = "app_remote.rs"]
+mod remote;
 #[path = "app_rename.rs"]
 mod rename;
 #[path = "settings_ui.rs"]
@@ -395,6 +397,14 @@ pub struct NotesApp {
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
     pub(crate) always_update_links: bool,
+    pub(crate) client_bridge: crate::client_bridge::ClientBridge,
+    pub(crate) account_ui: crate::account_ui::AccountUiState,
+    pub(crate) admin_ui: crate::admin_ui::AdminUiState,
+    pub(crate) collab_ui: crate::collab_ui::CollabUiState,
+    client_repaint_set: bool,
+    remote_note_revisions: std::collections::HashMap<PathBuf, rustidian_protocol::Revision>,
+    remote_saving_paths: std::collections::HashSet<PathBuf>,
+    follow_scroll_y: Option<f32>,
 }
 
 /// What a click on a tab in the strip performs.
@@ -678,6 +688,14 @@ impl NotesApp {
             page_preview: Default::default(),
             graph: Default::default(),
             always_update_links: false,
+            client_bridge: crate::client_bridge::ClientBridge::new(),
+            account_ui: Default::default(),
+            admin_ui: Default::default(),
+            collab_ui: Default::default(),
+            client_repaint_set: false,
+            remote_note_revisions: Default::default(),
+            remote_saving_paths: Default::default(),
+            follow_scroll_y: None,
         };
         #[cfg(target_os = "macos")]
         {
@@ -907,6 +925,7 @@ impl NotesApp {
 
     fn load_vault(&mut self, request: VaultRequest) {
         crate::phase_log::mark("vault_load_start");
+        self.close_remote_vault_if_active();
         let deferred = request.clone();
         if self.defer_saves(self.tab_ids(), false, None, false, move |app| {
             app.load_vault(deferred)
@@ -2172,6 +2191,9 @@ impl NotesApp {
                 return;
             }
         }
+        if self.open_remote_note(path, new_tab) {
+            return;
+        }
         let Some(vault) = &self.vault else {
             return;
         };
@@ -2495,6 +2517,9 @@ impl NotesApp {
             return true;
         }
         let id = tab.id();
+        if self.save_remote_tab(index, true) {
+            return true;
+        }
         self.tabs[index].autosave_failed = false;
         self.storage.requests.insert(id);
         self.autosave(index);
@@ -2519,7 +2544,14 @@ impl NotesApp {
             self.save(index);
             return;
         }
+        if self.client_bridge.is_remote_active() {
+            self.save_remote_tab(index, false);
+            return;
+        }
         let Some(vault) = &self.vault else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
         match vault.prepare_save(&tab.document) {
@@ -2803,9 +2835,11 @@ impl NotesApp {
 
     fn close_tab(&mut self, index: usize) {
         self.initial_open_fallback = None;
+        let closed_path = self.tabs[index].document.path.clone();
         if let Some(closed) = self.tabs.remove(index).into_closed() {
             self.closed_tabs.push(closed);
         }
+        self.close_remote_tab_collab(&closed_path);
         self.active = close_tab_active(self.active, index, self.tabs.len());
         self.focus_editor();
     }
@@ -5109,6 +5143,8 @@ impl NotesApp {
                     return;
                 }
                 self.tab_strip(ui);
+                let banner_ctx = ui.ctx().clone();
+                self.show_workspace_banners(ui, &banner_ctx);
                 if self.view() == View::Graph {
                     egui::Frame::NONE
                         .inner_margin(theme::space::margin(theme::space::M, theme::space::M))
@@ -5345,6 +5381,7 @@ impl NotesApp {
                                         {
                                             self.toggle_reading();
                                         }
+                                        self.show_editor_header_collab(ui);
                                     }
                                     let available = ui.available_width();
                                     ui.allocate_ui_with_layout(
@@ -5583,6 +5620,8 @@ impl NotesApp {
         // one frame of pause never resets the position mid-drag.
         if let Some(offset) = self.selection_scroll.take() {
             area = area.vertical_scroll_offset(offset);
+        } else if let Some(offset) = self.follow_scroll_y.take() {
+            area = area.vertical_scroll_offset(offset);
         }
         let home_pressed = ui.input(|input| {
             input.events.iter().any(|event| {
@@ -5600,6 +5639,12 @@ impl NotesApp {
         if home_pressed && ui.memory(|memory| memory.has_focus(id)) {
             area = area.vertical_scroll_offset(0.0);
         }
+        let active_collab_path = self
+            .client_bridge
+            .has_realtime_collab()
+            .then(|| rustidian::snapshot::path_to_vault_path(&tab.document.path))
+            .flatten();
+        let mut follow_target_y: Option<f32> = None;
         let scroll_id =
             ui.make_persistent_id(egui::IdSalt::new(("document", tab.id(), tab.editor_path())));
         let scroll = self.page_pan.scroll_area(scroll_id, area).show(ui, |ui| {
@@ -5613,7 +5658,32 @@ impl NotesApp {
             let margin = document_layout.margin;
             if view == View::Split {
                 ui.columns(2, |columns| {
-                    follow = self.editor.show(
+                    let mut stop_follow = false;
+                    let mut on_activity = || {
+                        stop_follow = true;
+                    };
+                    let mut paint = |ui: &mut egui::Ui,
+                                     output: &egui::text_edit::TextEditOutput,
+                                     cursors: &[rustidian_protocol::RemoteCursor],
+                                     text_chars: usize| {
+                        crate::collab_ui::paint_remote_cursors(
+                            ui,
+                            &mut self.collab_ui,
+                            output,
+                            cursors,
+                            text_chars,
+                        )
+                    };
+                    let mut collab_ctx = active_collab_path
+                        .as_ref()
+                        .and_then(|vp| self.client_bridge.active_collab_handle(vp))
+                        .map(|handle| crate::editor_ui::CollabEditorContext {
+                            handle,
+                            on_local_activity: &mut on_activity,
+                            paint_cursors: &mut paint,
+                            follow_target_y: None,
+                        });
+                    follow = self.editor.show_with_collab(
                         &mut columns[0],
                         tab,
                         id,
@@ -5621,7 +5691,14 @@ impl NotesApp {
                         &mut self.files,
                         self.vault.as_mut(),
                         &open_notes,
+                        collab_ctx.as_mut(),
                     );
+                    if let Some(ctx_c) = collab_ctx {
+                        follow_target_y = ctx_c.follow_target_y;
+                    }
+                    if stop_follow {
+                        self.collab_ui.stop_following();
+                    }
                     let preview_find = self.find.open.then(|| preview::FindState {
                         query: self.find.query(),
                         selected: self.find.selected(),
@@ -5689,7 +5766,34 @@ impl NotesApp {
                                     "editor show",
                                     bytes,
                                     || {
-                                        self.editor.show(
+                                        let mut stop_follow = false;
+                                        let mut on_activity = || {
+                                            stop_follow = true;
+                                        };
+                                        let mut paint = |ui: &mut egui::Ui,
+                                                         output: &egui::text_edit::TextEditOutput,
+                                                         cursors: &[rustidian_protocol::RemoteCursor],
+                                                         text_chars: usize| {
+                                            crate::collab_ui::paint_remote_cursors(
+                                                ui,
+                                                &mut self.collab_ui,
+                                                output,
+                                                cursors,
+                                                text_chars,
+                                            )
+                                        };
+                                        let mut collab_ctx = active_collab_path
+                                            .as_ref()
+                                            .and_then(|vp| {
+                                                self.client_bridge.active_collab_handle(vp)
+                                            })
+                                            .map(|handle| crate::editor_ui::CollabEditorContext {
+                                                handle,
+                                                on_local_activity: &mut on_activity,
+                                                paint_cursors: &mut paint,
+                                                follow_target_y: None,
+                                            });
+                                        let result = self.editor.show_with_collab(
                                             ui,
                                             tab,
                                             id,
@@ -5697,7 +5801,15 @@ impl NotesApp {
                                             &mut self.files,
                                             self.vault.as_mut(),
                                             &open_notes,
-                                        )
+                                            collab_ctx.as_mut(),
+                                        );
+                                        if let Some(ctx_c) = collab_ctx {
+                                            follow_target_y = ctx_c.follow_target_y;
+                                        }
+                                        if stop_follow {
+                                            self.collab_ui.stop_following();
+                                        }
+                                        result
                                     },
                                 ));
                             }
@@ -5707,6 +5819,20 @@ impl NotesApp {
                 });
             }
         });
+        if self.collab_ui.is_following() {
+            let manual_scroll = ui.input(|i| i.smooth_scroll_delta().y.abs() > 0.5);
+            if manual_scroll {
+                self.collab_ui.stop_following();
+            } else if let Some(target_y) = follow_target_y {
+                let desired = (target_y - scroll.inner_rect.height() * 0.4).max(0.0);
+                let maximum = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
+                let clamped = desired.clamp(0.0, maximum);
+                if (clamped - scroll.state.clamped_offset().y).abs() > 4.0 {
+                    self.follow_scroll_y = Some(clamped);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         crate::ui_probe::record(ui.ctx(), "document-viewport", scroll.inner_rect);
         self.page_pan.viewport(&scroll);
         // egui's TextEdit never scrolls the viewport for a selection drag
@@ -6630,13 +6756,29 @@ impl NotesApp {
             return;
         }
         if self.vault_manager.open {
-            let root = self.vault_manager.show(
+            let action = self.vault_manager.show(
                 ctx,
                 self.vault.as_ref().map(|vault| vault.root.as_path()),
                 self.opening_unlisted(),
+                &mut self.client_bridge,
             );
-            if let Some(root) = root {
-                self.request_vault(root);
+            if let Some(action) = action {
+                match action {
+                    crate::vault_manager::SwitcherAction::Local(root) => {
+                        self.request_vault(root);
+                    }
+                    crate::vault_manager::SwitcherAction::Remote {
+                        server_id,
+                        vault_id,
+                    } => {
+                        self.open_remote_vault(server_id, vault_id);
+                    }
+                    crate::vault_manager::SwitcherAction::AccountSettings(server_id) => {
+                        self.account_ui.set_target_server(Some(server_id));
+                        self.settings_page = settings_ui::Page::Account;
+                        self.ask(Dialog::Settings);
+                    }
+                }
             } else if !self.vault_manager.open {
                 if self.opening_unlisted() {
                     // The chooser closed while a switch was still uncommitted:
@@ -7846,7 +7988,10 @@ impl NotesApp {
 
     fn command(&mut self, command: &str, ctx: &egui::Context) {
         if !self.plugin_command_available(command) {
-            self.error = Some("That plugin is not installed or enabled.".into());
+            self.error = Some("That command is not available right now.".into());
+            return;
+        }
+        if self.run_remote_command(command) {
             return;
         }
         if let Some(color) = rustidian::highlight::NativeColor::ALL
@@ -8481,6 +8626,7 @@ impl eframe::App for NotesApp {
     /// Runs before every `ui` pass and alone while the window is hidden, so
     /// hand-offs, signals and close requests never wait for a drawn frame.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.poll_client_bridge(ctx);
         // Defer watcher results, hand-offs and other writes until the move commits.
         if self.poll_rename(ctx) {
             return;
@@ -8831,6 +8977,7 @@ impl eframe::App for NotesApp {
                         if self.editor_preferences.show_mode {
                             self.show_view_mode(ui);
                         }
+                        self.show_status_bar_remote(ui);
                         if let Some(tab) = self.tabs.get(self.active)
                             && self.view() != View::Graph
                         {
@@ -9034,6 +9181,9 @@ impl NotesApp {
     fn plugin_command_available(&self, command: &str) -> bool {
         if command == "Excalidraw: Create new drawing" {
             return self.plugins.is_loaded("drawing");
+        }
+        if let Some(available) = self.remote_command_available(command) {
+            return available;
         }
         true
     }

@@ -1003,6 +1003,99 @@ impl ClientBridge {
                 .is_none_or(|settings| settings.enabled)
     }
 
+    #[must_use]
+    pub fn active_server_entry(&self) -> Option<&ServerEntryState> {
+        self.active_remote
+            .as_ref()
+            .and_then(|active| self.server_entries.get(&active.server_id))
+    }
+
+    #[must_use]
+    pub fn server_entry(&self, server_id: &ServerId) -> Option<&ServerEntryState> {
+        self.server_entries.get(server_id)
+    }
+
+    #[must_use]
+    pub fn has_scope(&self, server_id: &ServerId, scope: OAuthScope) -> bool {
+        let Some(entry) = self.server_entries.get(server_id) else {
+            return false;
+        };
+        if entry.profile.auth_mode == Some(AuthMode::None) {
+            return true;
+        }
+        entry
+            .principal
+            .as_ref()
+            .is_some_and(|p| p.scopes.is_empty() || p.scopes.contains(&scope))
+    }
+
+    #[must_use]
+    pub fn can_admin_server(&self, server_id: &ServerId) -> bool {
+        let Some(entry) = self.server_entries.get(server_id) else {
+            return false;
+        };
+        if entry.profile.auth_mode == Some(AuthMode::None) {
+            return false;
+        }
+        entry.principal.as_ref().is_some_and(|p| {
+            p.role.is_admin()
+                && (p.scopes.is_empty()
+                    || p.scopes.contains(&OAuthScope::AdminUsers)
+                    || p.scopes.contains(&OAuthScope::AdminServer))
+        })
+    }
+
+    #[must_use]
+    pub fn server_supports_realtime_collab(&self, server_id: &ServerId) -> bool {
+        self.server_entries
+            .get(server_id)
+            .and_then(|e| e.capabilities.as_ref())
+            .is_some_and(|caps| caps.features.realtime_collab)
+            || self.active_remote.as_ref().is_some_and(|a| {
+                &a.server_id == server_id && a.identity.capabilities.realtime_collab
+            })
+    }
+
+    #[must_use]
+    pub fn has_active_oauth_flow(&self, server_id: &ServerId) -> bool {
+        self.oauth_flows.contains_key(server_id)
+    }
+
+    pub fn dismiss_permission_banner(&mut self) {
+        if let Some(active) = self.active_remote.as_mut() {
+            active.permission_banner = None;
+        }
+    }
+
+    pub fn dismiss_connection_banner(&mut self) {
+        if let Some(active) = self.active_remote.as_mut() {
+            active.connection_banner = None;
+        }
+    }
+
+    pub fn set_offline_pending_tabs(&mut self, count: usize) {
+        if let Some(active) = self.active_remote.as_mut() {
+            active.offline_pending_tabs = count;
+            if count > 0 && !active.sse_connected {
+                active.connection_banner = Some(ConnectionBannerState {
+                    message: format!(
+                        "Offline — {count} pending edit(s); edits sync automatically on reconnect."
+                    ),
+                    auth_required: false,
+                    pending_edits: count,
+                });
+            } else if count == 0
+                && active.sse_connected
+                && active
+                    .connection_banner
+                    .as_ref()
+                    .is_some_and(|b| !b.auth_required)
+            {
+                active.connection_banner = None;
+            }
+        }
+    }
+
     /// Drains all pending [`CollabEvent`]s across every open collaborative
     /// document handle without blocking, updating workspace banners as needed.
     pub fn poll_collab_events(&mut self) -> Vec<(VaultPath, CollabEvent)> {

@@ -1,8 +1,12 @@
+mod account_ui;
+mod admin_ui;
 mod app;
 mod callout_ui;
 #[allow(dead_code)]
 mod client_bridge;
 mod code_ui;
+#[allow(dead_code)]
+mod collab_ui;
 mod diagrams;
 mod editor_ui;
 mod explorer_selection;

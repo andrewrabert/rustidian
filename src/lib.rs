@@ -36,6 +36,12 @@ mod theme;
 #[allow(dead_code)]
 mod ui_probe;
 
+#[cfg(feature = "android")]
+#[allow(dead_code)]
+mod account_ui;
+#[cfg(feature = "android")]
+#[allow(dead_code)]
+mod admin_ui;
 #[cfg(all(feature = "android", target_os = "android"))]
 pub mod android_host;
 #[cfg(feature = "android")]
@@ -50,6 +56,9 @@ mod client_bridge;
 #[cfg(feature = "android")]
 #[allow(dead_code)]
 mod code_ui;
+#[cfg(feature = "android")]
+#[allow(dead_code)]
+mod collab_ui;
 #[cfg(feature = "android")]
 #[allow(dead_code)]
 mod diagrams;

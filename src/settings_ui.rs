@@ -51,10 +51,12 @@ pub(super) enum Page {
     Templates,
     Unique,
     Recovery,
+    Account,
+    Users,
 }
 
 impl Page {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Appearance,
         Self::Interface,
         Self::Editor,
@@ -66,6 +68,8 @@ impl Page {
         Self::Templates,
         Self::Unique,
         Self::Recovery,
+        Self::Account,
+        Self::Users,
     ];
 
     fn label(self) -> &'static str {
@@ -81,6 +85,16 @@ impl Page {
             Self::Templates => "Templates",
             Self::Unique => "Unique note creator",
             Self::Recovery => "File recovery",
+            Self::Account => "Account & Server",
+            Self::Users => "Users & Access",
+        }
+    }
+
+    fn probe_key(self) -> &'static str {
+        match self {
+            Self::Account => "Account",
+            Self::Users => "Users",
+            other => other.label(),
         }
     }
 
@@ -93,7 +107,9 @@ impl Page {
             Self::Editor => {
                 "editor editing files save autosave default view source live preview inline title readable line length status mode"
             }
-            Self::Files => "files and links automatically update move folder trash default vault",
+            Self::Files => {
+                "files and links automatically update move folder trash default vault collaboration realtime collab"
+            }
             Self::Hotkeys => "hotkeys keyboard shortcuts commands",
             Self::Plugins => {
                 "plugins custom panel sidebar core features drawboard drawing excalidraw enable disable add remove install uninstall"
@@ -103,6 +119,12 @@ impl Page {
             Self::Templates => "templates date time format folder location",
             Self::Unique => "unique notes prefix format folder template new file location",
             Self::Recovery => "file recovery snapshots history interval length days",
+            Self::Account => {
+                "account server profile password sessions tokens pat oauth sign out remote daemon"
+            }
+            Self::Users => {
+                "users access admin roles grants invites invitations oauth clients audit log collab sessions"
+            }
         };
         query.split_whitespace().all(|word| terms.contains(word))
     }
@@ -568,10 +590,16 @@ impl NotesApp {
                         if input.has_focus() {
                             crate::ui_probe::record(ctx, "dialog-input-focused", input.rect);
                         }
+                        let can_admin = self.client_bridge.can_admin();
+                        if self.settings_page == Page::Users && !can_admin {
+                            self.settings_page = Page::Account;
+                        }
+                        let page_visible = |page: Page| page != Page::Users || can_admin;
                         let query = self.dialog_input.to_lowercase();
-                        if !self.settings_page.matches(&query)
-                            && let Some(page) =
-                                Page::ALL.into_iter().find(|page| page.matches(&query))
+                        if (!page_visible(self.settings_page) || !self.settings_page.matches(&query))
+                            && let Some(page) = Page::ALL
+                                .into_iter()
+                                .find(|page| page_visible(*page) && page.matches(&query))
                         {
                             self.settings_page = page;
                         }
@@ -581,8 +609,16 @@ impl NotesApp {
                             .max_height(height - 60.0)
                             .show(ui, |ui| {
                                 for page in Page::ALL {
+                                    if !page_visible(page) {
+                                        continue;
+                                    }
                                     if page == Page::Appearance {
                                         ui.weak("Options");
+                                        ui.add_space(crate::theme::space::XS);
+                                    }
+                                    if page == Page::Account {
+                                        ui.add_space(crate::theme::space::S);
+                                        ui.weak("Server & Account");
                                         ui.add_space(crate::theme::space::XS);
                                     }
                                     if page.matches(&query) {
@@ -595,7 +631,7 @@ impl NotesApp {
                                         );
                                         crate::ui_probe::record(
                                             ctx,
-                                            format!("settings-page:{label}"),
+                                            format!("settings-page:{}", page.probe_key()),
                                             response.rect,
                                         );
                                         if response.clicked() {
@@ -644,6 +680,33 @@ impl NotesApp {
                     .show(ui, |ui| {
                         if self.settings_page == Page::Editor {
                             changed |= self.editor_settings(ui);
+                            return;
+                        }
+                        if self.settings_page == Page::Account {
+                            let action =
+                                self.account_ui.show(ui, ctx, &mut self.client_bridge);
+                            match action {
+                                crate::account_ui::AccountAction::None => {}
+                                crate::account_ui::AccountAction::OpenServerSwitcher => {
+                                    *close = true;
+                                    self.manage_vaults();
+                                }
+                                crate::account_ui::AccountAction::SignIn(server_id) => {
+                                    *close = true;
+                                    self.vault_manager.start_sign_in(
+                                        self.vault.as_ref().map(|v| v.root.as_path()),
+                                        server_id,
+                                        &mut self.client_bridge,
+                                    );
+                                }
+                                crate::account_ui::AccountAction::SignOut(server_id) => {
+                                    self.sign_out_server(server_id);
+                                }
+                            }
+                            return;
+                        }
+                        if self.settings_page == Page::Users {
+                            self.admin_ui.show(ui, ctx, &mut self.client_bridge);
                             return;
                         }
                         if self.settings_page == Page::Appearance {
@@ -868,6 +931,83 @@ impl NotesApp {
                                         Err(error) => self.error = Some(error),
                                     }
                                 }
+                                if let Some(active) = self.client_bridge.active_remote()
+                                    && active.identity.capabilities.realtime_collab
+                                    && (active.identity.capabilities.can_admin
+                                        || active.identity.capabilities.auth_mode
+                                            == rustidian_protocol::AuthMode::None)
+                                {
+                                    let server_id = active.server_id.clone();
+                                    let vault_id = active.vault_id.clone();
+                                    let max_editors = self
+                                        .client_bridge
+                                        .server_entry(&server_id)
+                                        .and_then(|e| e.capabilities.as_ref())
+                                        .map_or(32, |c| c.limits.max_collab_editors_per_note);
+                                    if self.collab_ui.vault_settings_draft.is_none() {
+                                        self.collab_ui.vault_settings_draft = Some(
+                                            active
+                                                .collab_settings
+                                                .clone()
+                                                .unwrap_or_default(),
+                                        );
+                                    }
+                                    ui.separator();
+                                    ui.add_space(crate::theme::space::M);
+                                    ui.strong("Real-time Collaboration");
+                                    ui.add_space(crate::theme::space::XS);
+                                    let saving = self.collab_ui.vault_settings_saving;
+                                    let err = self.collab_ui.vault_settings_error.clone();
+                                    let save_clicked = if let Some(draft) =
+                                        self.collab_ui.vault_settings_draft.as_mut()
+                                    {
+                                        crate::collab_ui::show_vault_collab_settings(
+                                            ui,
+                                            draft,
+                                            max_editors,
+                                            saving,
+                                            err.as_deref(),
+                                            true,
+                                        )
+                                    } else {
+                                        false
+                                    };
+                                    if save_clicked
+                                        && let Some(draft) =
+                                            self.collab_ui.vault_settings_draft.clone()
+                                    {
+                                        self.collab_ui.vault_settings_saving = true;
+                                        self.collab_ui.vault_settings_error = None;
+                                        self.client_bridge.send(
+                                            crate::client_bridge::BridgeCommand::UpdateVaultSettings {
+                                                server_id,
+                                                vault_id,
+                                                patch: Box::new(
+                                                    rustidian_protocol::VaultSettingsPatch {
+                                                        collab: Some(
+                                                            rustidian_protocol::VaultCollabSettingsPatch {
+                                                                enabled: Some(draft.enabled),
+                                                                max_editors_per_note: Some(
+                                                                    draft.max_editors_per_note,
+                                                                ),
+                                                                flush_debounce_ms: Some(
+                                                                    draft.flush_debounce_ms,
+                                                                ),
+                                                                show_agent_presence: Some(
+                                                                    draft.show_agent_presence,
+                                                                ),
+                                                                excalidraw_crdt: Some(
+                                                                    draft.excalidraw_crdt,
+                                                                ),
+                                                            },
+                                                        ),
+                                                        ..Default::default()
+                                                    },
+                                                ),
+                                            },
+                                        );
+                                    }
+                                }
                             }
                             Page::Hotkeys => {
                                 row(ui, "Move within a table", "", |ui| {
@@ -1074,6 +1214,7 @@ impl NotesApp {
                                     },
                                 );
                             }
+                            Page::Account | Page::Users => unreachable!(),
                         });
                         if self.settings_page == Page::Hotkeys {
                             ui.add_space(crate::theme::space::M);
@@ -1129,7 +1270,7 @@ impl NotesApp {
     }
 }
 
-fn row(
+pub(crate) fn row(
     ui: &mut egui::Ui,
     title: &str,
     description: &str,
@@ -1309,6 +1450,8 @@ fn navigation_row(ui: &mut egui::Ui, page: Page, label: &str, selected: bool) ->
         Page::Templates => Icon::Templates,
         Page::Unique => Icon::NewNote,
         Page::Recovery => Icon::Recovery,
+        Page::Account => Icon::Settings,
+        Page::Users => Icon::Agent,
     };
     theme::icon_image(icon, ui.visuals().weak_text_color()).paint_at(
         ui,
@@ -1327,7 +1470,7 @@ fn navigation_row(ui: &mut egui::Ui, page: Page, label: &str, selected: bool) ->
     response
 }
 
-fn switch(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
+pub(crate) fn switch(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::click());
     if response.clicked() {
         *value = !*value;
@@ -1390,7 +1533,7 @@ fn choice(
     })
 }
 
-fn group<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn group<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(ui.visuals().faint_bg_color)
         .corner_radius(theme::radius::CARD)

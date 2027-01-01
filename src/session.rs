@@ -209,6 +209,9 @@ impl NotesApp {
     }
 
     pub(crate) fn persist_session(&self) {
+        if self.client_bridge.is_remote_active() {
+            return;
+        }
         let Some(vault) = &self.vault else {
             return;
         };
@@ -235,6 +238,9 @@ impl NotesApp {
     }
 
     pub(crate) fn write_session(&self) -> Result<(), String> {
+        if self.client_bridge.is_remote_active() {
+            return Ok(());
+        }
         let Some(vault) = &self.vault else {
             return Err("Open a vault first.".into());
         };

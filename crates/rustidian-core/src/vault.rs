@@ -696,6 +696,73 @@ impl Vault {
         vault
     }
 
+    /// Build a pure in-memory [`Vault`] view from an immutable [`crate::snapshot::VaultSnapshot`].
+    /// Used by remote (Mode 2/3) vaults so all server-blind workspace views (tree,
+    /// Quick Open, backlinks, search, graph) operate identically without local disk I/O.
+    #[must_use]
+    pub fn from_snapshot(snapshot: &crate::snapshot::VaultSnapshot) -> Self {
+        let notes = snapshot
+            .notes
+            .iter()
+            .map(|entry| {
+                let path = PathBuf::from(entry.path.as_str());
+                match &entry.text {
+                    Some(text) => Note(std::sync::Arc::new(NoteData {
+                        path,
+                        text: text.as_ref().to_owned(),
+                        aliases: entry.aliases.to_vec(),
+                        tags: entry.tags.to_vec(),
+                        folded: std::sync::OnceLock::new(),
+                    })),
+                    None => Note::path_only(path),
+                }
+            })
+            .collect();
+        let attachments = snapshot
+            .attachments
+            .iter()
+            .map(|p| PathBuf::from(p.as_str()))
+            .collect();
+        let folders = snapshot
+            .folders
+            .iter()
+            .map(|p| PathBuf::from(p.as_str()))
+            .collect();
+        let busy_notes = snapshot
+            .busy_notes
+            .iter()
+            .map(|p| PathBuf::from(p.as_str()))
+            .collect();
+        let root = PathBuf::from(format!(
+            "remote://{}/{}",
+            snapshot.identity.server_id.as_str(),
+            snapshot.identity.name
+        ));
+        let mut vault = Self {
+            loose: false,
+            root,
+            notes,
+            warnings: snapshot.warnings.clone(),
+            index_time: Duration::ZERO,
+            attachments,
+            folders,
+            guests: std::collections::BTreeSet::new(),
+            paths: HashMap::new(),
+            names: HashMap::new(),
+            incoming: std::sync::OnceLock::new(),
+            revision: snapshot.snapshot_revision.max(next_vault_revision()),
+            content_indexed: snapshot.content_indexed,
+            busy_notes,
+        };
+        vault.rebuild_lookup();
+        vault
+    }
+
+    /// Update or insert a note's in-memory indexed content without touching disk.
+    pub fn apply_remote_note(&mut self, path: PathBuf, text: String) {
+        self.index_note(path, text);
+    }
+
     fn refresh_cancellable(
         &mut self,
         previous: &[Note],

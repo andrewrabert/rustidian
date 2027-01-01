@@ -1283,6 +1283,58 @@ fn consume_action(ui: &egui::Ui, modifiers: egui::Modifiers, keys: &[Key]) -> bo
     })
 }
 
+/// Callback painting resolved remote peer cursors & selections onto the editor galley.
+pub type RemoteCursorPainter<'a> = &'a mut dyn FnMut(
+    &mut egui::Ui,
+    &egui::text_edit::TextEditOutput,
+    &[rustidian_protocol::RemoteCursor],
+    usize,
+) -> Option<f32>;
+
+/// Server-blind collaborative editing context optionally attached to `Editor::show_with_collab`.
+/// When `None` (Mode 1 Local Embedded), 100% of the existing local code path runs untouched.
+pub struct CollabEditorContext<'a> {
+    pub handle: &'a dyn rustidian_client::CollabDocHandle,
+    pub on_local_activity: &'a mut dyn FnMut(),
+    pub paint_cursors: RemoteCursorPainter<'a>,
+    pub follow_target_y: Option<f32>,
+}
+
+fn minimal_utf8_byte_diff(old: &str, new: &str) -> Option<(usize, usize, String)> {
+    if old == new {
+        return None;
+    }
+    let old_bytes = old.as_bytes();
+    let new_bytes = new.as_bytes();
+    let min_len = old_bytes.len().min(new_bytes.len());
+    let mut prefix = 0;
+    while prefix < min_len && old_bytes[prefix] == new_bytes[prefix] {
+        prefix += 1;
+    }
+    while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
+    let mut old_end = old_bytes.len();
+    let mut new_end = new_bytes.len();
+    while old_end > prefix && new_end > prefix && old_bytes[old_end - 1] == new_bytes[new_end - 1] {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    while old_end < old.len() && !old.is_char_boundary(old_end) {
+        old_end += 1;
+    }
+    while new_end < new.len() && !new.is_char_boundary(new_end) {
+        new_end += 1;
+    }
+    if old_end < prefix {
+        old_end = prefix;
+    }
+    if new_end < prefix {
+        new_end = prefix;
+    }
+    Some((prefix, old_end, new[prefix..new_end].to_owned()))
+}
+
 impl Editor {
     pub fn raw_input(
         &mut self,
@@ -1693,8 +1745,22 @@ impl Editor {
         ctx.memory_mut(|memory| memory.request_focus(id));
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab: &mut Tab,
+        id: egui::Id,
+        find: &mut Find,
+        files: &mut FileMatcher,
+        vault: Option<&mut rustidian::vault::Vault>,
+        open_notes: &[(&std::path::Path, &str)],
+    ) -> Option<String> {
+        self.show_with_collab(ui, tab, id, find, files, vault, open_notes, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_with_collab(
         &mut self,
         ui: &mut egui::Ui,
         tab: &mut Tab,
@@ -1703,9 +1769,56 @@ impl Editor {
         files: &mut FileMatcher,
         mut vault: Option<&mut rustidian::vault::Vault>,
         open_notes: &[(&std::path::Path, &str)],
+        mut collab: Option<&mut CollabEditorContext<'_>>,
     ) -> Option<String> {
         let mut cp = Checkpoints::new();
         cp.at(1349);
+        // Snapshot pre-frame text & selection for CRDT delta forwarding and per-user Undo/Redo.
+        let collab_before = collab.as_ref().map(|_| {
+            let sel = TextEditState::load(ui.ctx(), id)
+                .and_then(|s| s.cursor.char_range())
+                .map_or((0usize, 0usize), |r| {
+                    (r.secondary.index.0, r.primary.index.0)
+                });
+            (tab.document.text.clone(), sel)
+        });
+        let mut collab_undo_applied = false;
+        if let Some(collab_ctx) = collab.as_deref_mut()
+            && ui.memory(|m| m.has_focus(id))
+        {
+            // Per-user origin-scoped chronological Undo/Redo (never undoes peers!).
+            let redo_pressed = ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(egui::Modifiers::COMMAND, Key::Y)
+            });
+            let undo_pressed =
+                !redo_pressed && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z));
+            if undo_pressed || redo_pressed {
+                let outcome = if redo_pressed {
+                    collab_ctx.handle.redo()
+                } else {
+                    collab_ctx.handle.undo()
+                };
+                if let Some(rustidian_protocol::UndoRedoOutcome::TextUpdated {
+                    new_text,
+                    selection,
+                }) = outcome
+                {
+                    tab.document.text = new_text;
+                    if let Some((anchor, head)) = selection {
+                        set_cursor_range(
+                            ui.ctx(),
+                            id,
+                            CCursorRange::two(CCursor::new(anchor), CCursor::new(head)),
+                        );
+                    }
+                    collab_undo_applied = true;
+                    (collab_ctx.on_local_activity)();
+                    tab.edited();
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         if self
             .reveal
             .as_ref()
@@ -2862,6 +2975,78 @@ impl Editor {
         if output.response.changed() {
             tab.edited();
             ui.ctx().request_repaint();
+        }
+        // Forward local text mutations & awareness into CRDT CollabDocHandle and paint remote peers.
+        if let Some(collab_ctx) = collab {
+            let after_sel = output
+                .cursor_range
+                .or_else(|| TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range()))
+                .map_or((0usize, 0usize), |r| {
+                    (r.secondary.index.0, r.primary.index.0)
+                });
+            if let Some((before_text, before_sel)) = &collab_before
+                && !collab_undo_applied
+                && tab.document.text != *before_text
+            {
+                if collab_ctx.handle.mode() == rustidian_protocol::CollabMode::Read {
+                    tab.document.text.clone_from(before_text);
+                    self.source.clone_from(&tab.document.text);
+                    self.source_version += 1;
+                } else if let Some((start_byte, end_byte, replacement)) =
+                    minimal_utf8_byte_diff(before_text, &tab.document.text)
+                {
+                    if let Err(err) = collab_ctx.handle.apply_local_edit(
+                        start_byte,
+                        end_byte,
+                        &replacement,
+                        *before_sel,
+                        after_sel,
+                        chrono::Utc::now().timestamp_millis(),
+                    ) {
+                        self.error = Some(err.to_string());
+                    }
+                    (collab_ctx.on_local_activity)();
+                }
+            }
+            if output.response.has_focus() {
+                if ui.input(|i| {
+                    i.events.iter().any(|ev| {
+                        matches!(
+                            ev,
+                            egui::Event::Key {
+                                key: Key::ArrowUp
+                                    | Key::ArrowDown
+                                    | Key::ArrowLeft
+                                    | Key::ArrowRight
+                                    | Key::PageUp
+                                    | Key::PageDown
+                                    | Key::Home
+                                    | Key::End,
+                                pressed: true,
+                                ..
+                            } | egui::Event::Text(_)
+                        )
+                    })
+                }) {
+                    (collab_ctx.on_local_activity)();
+                }
+                let mode_str = match tab.view {
+                    rustidian::tab::View::Live => "live",
+                    rustidian::tab::View::Source => "source",
+                    rustidian::tab::View::Read => "reading",
+                    rustidian::tab::View::Split => "source",
+                    rustidian::tab::View::Graph => "reading",
+                };
+                collab_ctx
+                    .handle
+                    .update_local_awareness(after_sel.0, after_sel.1, mode_str, None);
+            }
+            let cursors = collab_ctx.handle.remote_cursors();
+            if !cursors.is_empty() {
+                let text_chars = tab.document.text.chars().count();
+                collab_ctx.follow_target_y =
+                    (collab_ctx.paint_cursors)(ui, &output, &cursors, text_chars);
+            }
         }
         cp.at(2246);
         if callout_input
