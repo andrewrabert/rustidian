@@ -9,16 +9,45 @@ default:
     @just --list
 
 # Run the app on the desktop
-run:
-    cargo run
+[positional-arguments]
+run *args:
+    cargo run --bin rustidian -- "$@"
 
 # Run the release build on the desktop
-run-release:
-    cargo run --release
+[positional-arguments]
+run-release *args:
+    cargo run --release --bin rustidian -- "$@"
 
-# Build the desktop binary
+# Run the Rustidian server (HTTP/SSE/Collab/MCP)
+[positional-arguments]
+run-server *args:
+    cargo run -p rustidian-server -- "$@"
+
+# Run the release Rustidian server
+[positional-arguments]
+run-server-release *args:
+    cargo run --release -p rustidian-server -- "$@"
+
+# Run the Rustidian CLI client
+[positional-arguments]
+run-cli *args:
+    cargo run -p rustidian-cli -- "$@"
+
+# Build the desktop binary and drawing plugin
 build:
-    cargo build --release
+    cargo build --release --bin rustidian --bin rustidian-drawing-plugin
+
+# Build the server binary
+build-server:
+    cargo build --release -p rustidian-server
+
+# Build the CLI binary
+build-cli:
+    cargo build --release -p rustidian-cli
+
+# Build all desktop, server, and CLI release binaries
+build-all:
+    cargo build --release --workspace --exclude rustidian-android
 
 # Install the Android build tool and target
 android-setup:
@@ -43,10 +72,12 @@ android-install: android-build
     adb shell am force-stop io.github.masihmoafi.rustidian
     adb shell am start -n io.github.masihmoafi.rustidian/android.app.NativeActivity
 
-# Run formatting, clippy, and packaging lint checks
+# Run formatting, clippy, parity, and packaging lint checks
 lint:
     cargo fmt --all -- --check
-    cargo clippy --locked --all-targets -- -D warnings
+    python3 scripts/lint-menu-spacing.py
+    python3 scripts/check_surface_parity.py
+    cargo clippy --locked --workspace --all-targets -- -D warnings
     CC_aarch64_linux_android="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
     AR_aarch64_linux_android="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" \
     cargo clippy --locked --target aarch64-linux-android -p rustidian-android -- -D warnings
@@ -64,7 +95,7 @@ outdated:
 machete:
     cargo machete
 
-# Run tests, optionally filtered by name
+# Run workspace tests, optionally filtered by name
 [positional-arguments]
 test *args:
-    cargo test "$@"
+    cargo test --workspace "$@"
