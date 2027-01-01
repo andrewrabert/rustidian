@@ -5,11 +5,13 @@ use eframe::egui::{self, Key, Modifiers};
 use rustidian::{tab::Tab, vault::Document};
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
-    path::{Component, Path, PathBuf},
+    io,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+use std::{fs, path::Component};
 
 #[derive(Default)]
 pub(super) struct History {
@@ -525,21 +527,27 @@ impl NotesApp {
 }
 
 #[cfg(target_os = "linux")]
-fn trash_items() -> Option<Vec<trash::TrashItem>> {
+type TrashSnapshot = trash::TrashItem;
+
+#[cfg(not(target_os = "linux"))]
+type TrashSnapshot = ();
+
+#[cfg(target_os = "linux")]
+fn trash_items() -> Option<Vec<TrashSnapshot>> {
     // Malformed metadata belonging to another program must not stop deletion.
     std::panic::catch_unwind(trash::os_limited::list).ok()?.ok()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn trash_items() -> Option<Vec<trash::TrashItem>> {
+fn trash_items() -> Option<Vec<TrashSnapshot>> {
     None
 }
 
 #[cfg(target_os = "linux")]
 fn track_entry(
     original: &Path,
-    before: Option<&[trash::TrashItem]>,
-    after: Option<&[trash::TrashItem]>,
+    before: Option<&[TrashSnapshot]>,
+    after: Option<&[TrashSnapshot]>,
 ) -> Option<TrashEntry> {
     let before = before?;
     let mut candidates = after?.iter().filter(|item| {
@@ -566,8 +574,8 @@ fn track_entry(
 #[cfg(not(target_os = "linux"))]
 fn track_entry(
     _: &Path,
-    _: Option<&[trash::TrashItem]>,
-    _: Option<&[trash::TrashItem]>,
+    _: Option<&[TrashSnapshot]>,
+    _: Option<&[TrashSnapshot]>,
 ) -> Option<TrashEntry> {
     None
 }

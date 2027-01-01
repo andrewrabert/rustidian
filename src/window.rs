@@ -1,10 +1,10 @@
 use crate::theme;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 use crate::theme::Icon;
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
 use eframe::egui::PointerButton;
 use eframe::egui::{self, ViewportCommand};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 use eframe::egui::{Align, Color32, FontId, Layout, Sense};
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -263,6 +263,10 @@ extern "C" fn on_signal(signal: i32) {
 /// second signal, or a window still open five
 /// seconds later, ends the process the way the signal would have. Signals
 /// the launch ignored (nohup, a background job) stay ignored.
+#[cfg(target_os = "android")]
+pub fn close_on_signals(_ctx: egui::Context) {}
+
+#[cfg(not(target_os = "android"))]
 pub fn close_on_signals(ctx: egui::Context) {
     use rustix::process::Signal;
     use std::io::Read as _;
@@ -330,7 +334,7 @@ pub fn take_signal() -> Option<&'static str> {
 
 /// The File menu's shortcut hint, formatted for this platform and the user's
 /// current binding.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn menu_shortcut(ctx: &egui::Context, name: &str, default: &str) -> String {
     rustidian::commands::ALL
         .iter()
@@ -340,8 +344,8 @@ fn menu_shortcut(ctx: &egui::Context, name: &str, default: &str) -> String {
 }
 
 /// Keep window controls in the native app so hover feedback matches every other control.
-/// macOS uses the native window frame instead.
-#[cfg(not(target_os = "macos"))]
+/// macOS uses the native window frame instead, and Android runs full-window without desktop chrome.
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 pub fn title_bar(
     ui: &mut egui::Ui,
     title: &str,
@@ -475,7 +479,7 @@ pub fn title_bar(
     action
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn control(ui: &mut egui::Ui, icon: Icon, label: &str, close: bool) -> egui::Response {
     // Not focusable: Tab, Space and Enter must never press a window button.
     let (rect, response) = ui.allocate_exact_size(egui::vec2(34.0, 28.0), Sense::CLICK);
@@ -501,7 +505,7 @@ fn control(ui: &mut egui::Ui, icon: Icon, label: &str, close: bool) -> egui::Res
     response.on_hover_text(label)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn resize_edges(ui: &egui::Ui) {
     use egui::{CursorIcon, ResizeDirection};
     let (position, pressed, locked) = ui.input(|input| {

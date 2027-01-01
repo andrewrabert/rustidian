@@ -285,7 +285,7 @@ pub struct NotesApp {
     rename_job: Option<rename::Rename>,
     rename_input: Option<rename::BodyInput>,
     /// Files and folders from later launches; see `instance`.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     pub(crate) launches: Option<Receiver<crate::instance::Request>>,
     /// `obsidian://` and `rustidian://` links that arrived before the vault
     /// finished loading; see `macos_url`.
@@ -293,8 +293,10 @@ pub struct NotesApp {
     pending_uris: Vec<String>,
     /// Launches that wait to hear this window has the focus; see
     /// `instance::Instance::serve`.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     showing: Vec<mpsc::Sender<crate::instance::Reply>>,
+    #[cfg(all(feature = "android", target_os = "android"))]
+    pub(crate) android_screen: Option<crate::android_host::Screen>,
     /// When to check that a window just opened has focus. GNOME may leave it
     /// behind the window being typed in; it then asks for attention, so
     /// "Rustidian is ready" appears instead of nothing.
@@ -466,6 +468,7 @@ impl NotesApp {
         theme::install_fonts(&cc.egui_ctx);
         theme::install_icons(&cc.egui_ctx);
         let removed_plugins = crate::plugin_settings::removed_plugins();
+        #[cfg(not(target_os = "android"))]
         let plugins = crate::plugins::PluginHost::built_in(
             &removed_plugins,
             &crate::plugin_settings::disabled_plugins(),
@@ -474,6 +477,8 @@ impl NotesApp {
             eprintln!("A built-in feature plugin did not start: {error}");
             Default::default()
         });
+        #[cfg(target_os = "android")]
+        let plugins = crate::plugins::PluginHost::default();
         crate::syntax::prepare();
         // A macOS URL link can arrive before the window is created; open its
         // vault directly instead of loading the startup vault first.
@@ -551,7 +556,7 @@ impl NotesApp {
             searching: false,
             search_focus: false,
             search_selected: 0,
-            show_left: true,
+            show_left: !cfg!(target_os = "android"),
             show_right: false,
             dark: cc.egui_ctx.theme() == egui::Theme::Dark,
             plugins,
@@ -591,12 +596,14 @@ impl NotesApp {
             loading: None,
             rename_job: None,
             rename_input: None,
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "android")))]
             launches: None,
             #[cfg(target_os = "macos")]
             pending_uris: Vec::new(),
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "android")))]
             showing: Vec::new(),
+            #[cfg(all(feature = "android", target_os = "android"))]
+            android_screen: None,
             attention_check: Some(Instant::now() + ATTENTION_DELAY),
             watcher: None,
             watch_events: None,
@@ -6813,33 +6820,41 @@ impl NotesApp {
         let mut configure_templates = false;
         let modal_id = egui::Id::unique("main-dialog");
         let previous_size = egui::AreaState::load(ctx, modal_id).and_then(|state| state.size);
-        let mut modal = egui::Modal::new(modal_id).frame(theme::dialog_frame(ctx));
-        if dialog == Dialog::Settings {
-            modal = modal.frame(theme::dialog_frame(ctx).inner_margin(0));
-        }
-        let response = modal.show(ctx, |ui| {
+        let full_viewport =
+            cfg!(target_os = "android") && matches!(dialog, Dialog::Settings | Dialog::Commands);
+        let mut body = |ui: &mut egui::Ui| {
             theme::dialog_style(ui);
             if dialog == Dialog::Settings {
                 self.settings_ui(ui, ctx, &mut close, &mut recovery_action);
                 return;
             }
-            ui.set_width(if matches!(dialog, Dialog::Commands | Dialog::Settings) {
-                650.0
+            if full_viewport {
+                ui.set_width(ui.available_width());
             } else {
-                500.0
-            });
-            if dialog != Dialog::Commands {
+                ui.set_width(if matches!(dialog, Dialog::Commands | Dialog::Settings) {
+                    650.0
+                } else {
+                    500.0
+                });
+            }
+            if dialog != Dialog::Commands || full_viewport {
                 close |= theme::dialog_header(ui, title, "Close dialog").clicked();
                 ui.add_space(theme::space::S);
             }
-            if dialog == Dialog::NewFolder && let Some(parent) = &self.dialog_path {
+            if dialog == Dialog::NewFolder
+                && let Some(parent) = &self.dialog_path
+            {
                 let location = if parent.as_os_str().is_empty() {
                     "Vault root".to_owned()
                 } else {
                     parent.display().to_string()
                 };
                 let label = ui.label(RichText::new(format!("Location: {location}")).weak());
-                crate::ui_probe::record(ui.ctx(), format!("folder-create-location:{}", parent.display()), label.rect);
+                crate::ui_probe::record(
+                    ui.ctx(),
+                    format!("folder-create-location:{}", parent.display()),
+                    label.rect,
+                );
             }
             let hint = match dialog {
                 Dialog::QuickOpen => "Find a file…",
@@ -6876,7 +6891,9 @@ impl NotesApp {
                 memory.has_focus(input_id) && memory.had_focus_last_frame(input_id)
             });
             if dialog != Dialog::TrashNote
-                && self.dialog_focus && !ui.memory(|memory| memory.has_focus(input_id)) {
+                && self.dialog_focus
+                && !ui.memory(|memory| memory.has_focus(input_id))
+            {
                 ui.memory_mut(|memory| memory.request_focus(input_id));
             }
             let input = if dialog == Dialog::TrashNote {
@@ -6884,10 +6901,12 @@ impl NotesApp {
                 crate::ui_probe::record(ctx, "trash-target", response.rect);
                 response
             } else {
-                ui.add(theme::text_field(TextEdit::singleline(&mut self.dialog_input)
-                    .id(input_id)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(hint)))
+                ui.add(theme::text_field(
+                    TextEdit::singleline(&mut self.dialog_input)
+                        .id(input_id)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(hint),
+                ))
             };
             if self.dialog_focus && dialog != Dialog::TrashNote {
                 // A new Area/menu may still be completing its first layout pass.
@@ -6899,10 +6918,12 @@ impl NotesApp {
                     let (start, end) = rename_stem_selection(&self.dialog_input);
                     let mut state = egui::widgets::text_edit::TextEditState::load(ctx, input_id)
                         .unwrap_or_default();
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                        egui::text::CCursor::new(end),
-                        egui::text::CCursor::new(start),
-                    )));
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(end),
+                            egui::text::CCursor::new(start),
+                        )));
                     state.store(ctx, input_id);
                     self.dialog_stem_selected = true;
                 }
@@ -6926,17 +6947,20 @@ impl NotesApp {
                     if input.changed() {
                         self.dialog_selected = 0;
                     }
-                    if let Some(selected) = navigate_typeahead(self.dialog_selected, matches.len()) {
+                    if let Some(selected) = navigate_typeahead(self.dialog_selected, matches.len())
+                    {
                         self.dialog_selected = selected;
                     }
                     self.dialog_selected =
                         self.dialog_selected.min(matches.len().saturating_sub(1));
                     let enter = submit_enter;
                     #[cfg(target_os = "linux")]
-                    if !enter && !self.dialog_input.trim().is_empty()
+                    if !enter
+                        && !self.dialog_input.trim().is_empty()
                         && let Some(path) = matches.get(self.dialog_selected)
                         && let Some(vault) = &self.vault
-                        && path.is_relative() && rustidian::vault::is_text_document(path)
+                        && path.is_relative()
+                        && rustidian::vault::is_text_document(path)
                         && !self.tabs.iter().any(|tab| tab.document.path == *path)
                     {
                         rustidian::paged::prefetch(ctx, vault, path);
@@ -6962,7 +6986,10 @@ impl NotesApp {
                                 egui::Button::new(label)
                                     .selected(is_selected)
                                     .frame_when_inactive(is_selected)
-                                    .min_size(egui::vec2(ui.available_width(), theme::space::CONTROL)),
+                                    .min_size(egui::vec2(
+                                        ui.available_width(),
+                                        theme::space::CONTROL,
+                                    )),
                             );
                             if crate::ui_probe::enabled() {
                                 crate::ui_probe::record(
@@ -6988,13 +7015,15 @@ impl NotesApp {
                         }
                     }
                     ui.label(
-                        RichText::new(if matches.is_empty() && !self.dialog_input.trim().is_empty() {
-                            "Enter to create · Ctrl+Enter for a new tab"
-                        } else {
-                            "↑ ↓ to navigate · Enter to open · Ctrl+Enter for a new tab"
-                        })
-                            .size(11.0)
-                            .weak(),
+                        RichText::new(
+                            if matches.is_empty() && !self.dialog_input.trim().is_empty() {
+                                "Enter to create · Ctrl+Enter for a new tab"
+                            } else {
+                                "↑ ↓ to navigate · Enter to open · Ctrl+Enter for a new tab"
+                            },
+                        )
+                        .size(11.0)
+                        .weak(),
                     );
                 }
                 Dialog::InsertTemplate => {
@@ -7028,7 +7057,10 @@ impl NotesApp {
                                         egui::Button::new(label)
                                             .selected(is_selected)
                                             .frame_when_inactive(is_selected)
-                                            .min_size(egui::vec2(ui.available_width(), theme::space::CONTROL)),
+                                            .min_size(egui::vec2(
+                                                ui.available_width(),
+                                                theme::space::CONTROL,
+                                            )),
                                     );
                                     crate::ui_probe::record(
                                         ctx,
@@ -7041,7 +7073,10 @@ impl NotesApp {
                                         select = Some(path.clone());
                                     }
                                     if index == self.dialog_selected && navigate_moved {
-                                        rustidian::shared_behavior::reveal_row(&row, ui.clip_rect());
+                                        rustidian::shared_behavior::reveal_row(
+                                            &row,
+                                            ui.clip_rect(),
+                                        );
                                     }
                                 }
                             });
@@ -7098,35 +7133,46 @@ impl NotesApp {
                     if input.changed() {
                         self.dialog_selected = 0;
                     }
-                    if let Some(selected) = navigate_typeahead(self.dialog_selected, matches.len()) {
+                    if let Some(selected) = navigate_typeahead(self.dialog_selected, matches.len())
+                    {
                         self.dialog_selected = selected;
                     }
                     self.dialog_selected =
                         self.dialog_selected.min(matches.len().saturating_sub(1));
-                    ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                        theme::list_style(ui);
-                        for (index, command) in matches.iter().enumerate() {
-                            let is_selected = index == self.dialog_selected;
-                            let row = ui.add(
-                                egui::Button::new(command.name)
-                                    .shortcut_text(hotkeys::label(ui.ctx(),command))
-                                    .selected(is_selected)
-                                    .frame_when_inactive(is_selected)
-                                    .min_size(egui::vec2(ui.available_width(), theme::space::CONTROL)),
-                            );
-                            crate::ui_probe::record(
-                                ctx,
-                                format!("command:{}", command.name),
-                                row.rect,
-                            );
-                            if row.clicked() {
-                                run_command = Some(command.name);
+                    let commands_height = if full_viewport {
+                        (ui.available_height() - 28.0).max(120.0)
+                    } else {
+                        420.0
+                    };
+                    ScrollArea::vertical()
+                        .max_height(commands_height)
+                        .show(ui, |ui| {
+                            theme::list_style(ui);
+                            for (index, command) in matches.iter().enumerate() {
+                                let is_selected = index == self.dialog_selected;
+                                let row = ui.add(
+                                    egui::Button::new(command.name)
+                                        .shortcut_text(hotkeys::label(ui.ctx(), command))
+                                        .selected(is_selected)
+                                        .frame_when_inactive(is_selected)
+                                        .min_size(egui::vec2(
+                                            ui.available_width(),
+                                            theme::space::CONTROL,
+                                        )),
+                                );
+                                crate::ui_probe::record(
+                                    ctx,
+                                    format!("command:{}", command.name),
+                                    row.rect,
+                                );
+                                if row.clicked() {
+                                    run_command = Some(command.name);
+                                }
+                                if index == self.dialog_selected && navigate_moved {
+                                    rustidian::shared_behavior::reveal_row(&row, ui.clip_rect());
+                                }
                             }
-                            if index == self.dialog_selected && navigate_moved {
-                                rustidian::shared_behavior::reveal_row(&row, ui.clip_rect());
-                            }
-                        }
-                    });
+                        });
                     if matches.is_empty() {
                         ui.label("No matching commands");
                     }
@@ -7171,28 +7217,70 @@ impl NotesApp {
                                 .weak(),
                         );
                     }
-                    let (action, cancel) = theme::dialog_actions(ui, match dialog {
-                        Dialog::OpenVault => "Open folder",
-                        Dialog::NewFolder => "Create folder",
-                        Dialog::RenameNote => "Rename",
-                        Dialog::TrashNote => "Move to Trash",
-                        Dialog::AddProperty => "Add property",
-                        Dialog::SaveCopy => "Save copy",
-                        Dialog::BookmarkTitle => "Save title",
-                        _ => unreachable!(),
-                    }, dialog == Dialog::TrashNote);
+                    let (action, cancel) = theme::dialog_actions(
+                        ui,
+                        match dialog {
+                            Dialog::OpenVault => "Open folder",
+                            Dialog::NewFolder => "Create folder",
+                            Dialog::RenameNote => "Rename",
+                            Dialog::TrashNote => "Move to Trash",
+                            Dialog::AddProperty => "Add property",
+                            Dialog::SaveCopy => "Save copy",
+                            Dialog::BookmarkTitle => "Save title",
+                            _ => unreachable!(),
+                        },
+                        dialog == Dialog::TrashNote,
+                    );
                     submit = action.clicked() || (enter && !cancel.has_focus());
                     close |= cancel.clicked() || (enter && cancel.has_focus());
                 }
             }
-        });
+        };
+        let (dialog_rect, should_close) = if full_viewport {
+            let content_rect = ctx.content_rect();
+            let area = egui::Area::new(modal_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(content_rect.min)
+                .interactable(true)
+                .show(ctx, |ui| {
+                    ui.set_min_size(content_rect.size());
+                    ui.set_max_size(content_rect.size());
+                    ui.interact(
+                        content_rect,
+                        modal_id.with("backdrop"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let frame = egui::Frame::NONE
+                        .fill(ui.visuals().window_fill)
+                        .inner_margin(if dialog == Dialog::Settings {
+                            egui::Margin::ZERO
+                        } else {
+                            theme::space::margin(theme::space::M, theme::space::M)
+                        });
+                    frame.show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        body(ui);
+                    });
+                });
+            let escaped = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+            (area.response.rect, escaped)
+        } else {
+            let mut modal = egui::Modal::new(modal_id).frame(theme::dialog_frame(ctx));
+            if dialog == Dialog::Settings {
+                modal = modal.frame(theme::dialog_frame(ctx).inner_margin(0));
+            }
+            let response = modal.show(ctx, body);
+            (response.response.rect, response.should_close())
+        };
         // egui centers the dialog using the previous size. After resizing the
         // window, draw once more with the measured size even if input stops.
-        if previous_size.is_some_and(|size| (size - response.response.rect.size()).length() > 0.5) {
+        if !full_viewport
+            && previous_size.is_some_and(|size| (size - dialog_rect.size()).length() > 0.5)
+        {
             ctx.request_repaint();
         }
-        crate::ui_probe::record(ctx, "dialog-bounds", response.response.rect);
-        if response.should_close() {
+        crate::ui_probe::record(ctx, "dialog-bounds", dialog_rect);
+        if should_close {
             close = true;
         }
         if configure_templates && !close {
@@ -8350,6 +8438,20 @@ impl Drop for NotesApp {
 
 impl eframe::App for NotesApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(all(feature = "android", target_os = "android"))]
+        if let Some(screen) = &self.android_screen {
+            match screen.safe_area_insets() {
+                Ok(insets_px) => {
+                    let ppp = ctx.pixels_per_point();
+                    if ppp > 0.0 {
+                        raw.safe_area_insets = Some(egui::SafeAreaInsets(insets_px / ppp));
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Cannot read Android window insets: {error}");
+                }
+            }
+        }
         if self.show_right
             && let Some(ordinal) =
                 (self.right_tab as usize).checked_sub(crate::plugins::CORE_PANEL_COUNT)
@@ -8414,13 +8516,15 @@ impl eframe::App for NotesApp {
                 }
             }
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "android")]
+        let _ = frame;
+        #[cfg(all(unix, not(target_os = "android")))]
         let launches: Vec<_> = self
             .launches
             .as_ref()
             .map(|launches| launches.try_iter().collect())
             .unwrap_or_default();
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "android")))]
         for crate::instance::Request {
             path,
             token,
@@ -8511,7 +8615,7 @@ impl eframe::App for NotesApp {
         }
         // A launch exits once this window has the focus. One that waits in
         // vain opens a window of its own instead; see `instance`.
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "android")))]
         if !self.showing.is_empty() && ctx.input(|input| input.viewport().focused) == Some(true) {
             for shown in self.showing.drain(..) {
                 let _ = shown.send(crate::instance::Reply::Shown);
@@ -8627,10 +8731,26 @@ impl eframe::App for NotesApp {
                 !hotkeys::overridden(&ctx, rustidian::commands::OPEN_FOLDER_SHORTCUT),
             );
         }
-        #[cfg(not(target_os = "macos"))]
+        let content_rect = ctx.content_rect();
+        let mut safe_ui;
+        let ui = if content_rect != ui.max_rect() {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+            safe_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("safe-area")
+                    .max_rect(content_rect),
+            );
+            &mut safe_ui
+        } else {
+            ui
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "android")))]
         if let Some(kind) = crate::window::title_bar(ui, &self.window_title, file_actions_enabled) {
             self.start_open_picker(kind);
         }
+        #[cfg(target_os = "android")]
+        let _ = file_actions_enabled;
         let mut status_text_right = 0.0;
         let mut status_controls_left = ctx.content_rect().right();
         let failed_tab = self

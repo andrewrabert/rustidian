@@ -65,12 +65,12 @@ pub struct RenameOutcome {
 }
 
 impl Vault {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     pub fn duplicate_folder(&mut self, from: &Path) -> Result<PathBuf> {
         self.duplicate_folder_cancellable(from, || false)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     pub fn duplicate_folder_cancellable(
         &mut self,
         from: &Path,
@@ -79,7 +79,7 @@ impl Vault {
         self.copy_folder_into(from, from.parent().unwrap_or(Path::new("")), cancelled)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     pub fn copy_folder_into(
         &mut self,
         from: &Path,
@@ -253,12 +253,12 @@ impl Vault {
         destination
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android")))]
     pub fn duplicate_folder(&mut self, _from: &Path) -> Result<PathBuf> {
-        Err("Guarded folder copying is currently available on Linux and macOS.".into())
+        Err("Guarded folder copying is currently available on Linux, macOS and Android.".into())
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android")))]
     pub fn duplicate_folder_cancellable(
         &mut self,
         from: &Path,
@@ -267,7 +267,7 @@ impl Vault {
         self.duplicate_folder(from)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android")))]
     pub fn copy_folder_into(
         &mut self,
         from: &Path,
@@ -865,7 +865,7 @@ impl Vault {
                 ));
             }
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
         {
             use std::os::unix::fs::MetadataExt;
             let metadata = std::fs::symlink_metadata(&original)
@@ -889,8 +889,8 @@ impl Vault {
             rename_noreplace(&original, &destination)
                 .map_err(|error| format!("Cannot rename file or folder: {error}"))?;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        return Err("Guarded renaming is currently available on Linux and macOS.".into());
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android")))]
+        return Err("Guarded renaming is currently available on Linux, macOS and Android.".into());
         for note in &mut self.notes {
             // Mutating an unchanged path would copy the entire shared note.
             if note.path == plan.from || (folder && note.path.starts_with(&plan.from)) {
@@ -978,8 +978,12 @@ impl Vault {
         if metadata.file_type().is_symlink() || metadata.is_dir() != folder {
             return Err("Choose an existing file or folder.".into());
         }
+        #[cfg(not(target_os = "android"))]
         trash::delete(&absolute)
             .map_err(|error| format!("Cannot move to system Trash: {error}"))?;
+        #[cfg(target_os = "android")]
+        move_to_vault_trash(&self.root, &absolute)
+            .map_err(|error| format!("Cannot move to vault Trash: {error}"))?;
         self.notes.retain(|note| !note.path.starts_with(path));
         self.attachments
             .retain(|attachment| !attachment.starts_with(path));
@@ -989,9 +993,39 @@ impl Vault {
     }
 }
 
+#[cfg(target_os = "android")]
+fn move_to_vault_trash(root: &Path, source: &Path) -> std::io::Result<()> {
+    let trash_dir = root.join(".trash");
+    std::fs::create_dir_all(&trash_dir)?;
+    let name = source
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("Missing file name"))?;
+    let stem = source.file_stem().unwrap_or(name);
+    let extension = source.extension();
+    for number in 0u64.. {
+        let candidate = if number == 0 {
+            trash_dir.join(name)
+        } else {
+            let mut next = stem.to_os_string();
+            next.push(format!("-{number}"));
+            if let Some(ext) = extension {
+                next.push(".");
+                next.push(ext);
+            }
+            trash_dir.join(next)
+        };
+        match rename_noreplace(source, &candidate) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
+}
+
 // Find the label boundary before looking for a destination. Titles can contain
 // the same delimiters, and inline code can contain brackets inside the label.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat, renameat_with};
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {

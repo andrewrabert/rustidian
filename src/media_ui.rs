@@ -18,6 +18,13 @@ pub(crate) fn desktop_opener() -> std::process::Command {
 }
 
 /// Use the desktop's media association rather than the browser's URL association.
+#[cfg(target_os = "android")]
+pub fn open_video(_uri: &str) -> Result<(), String> {
+    Err("Opening external video players is not supported on Android yet.".into())
+}
+
+/// Use the desktop's media association rather than the browser's URL association.
+#[cfg(not(target_os = "android"))]
 pub fn open_video(uri: &str) -> Result<(), String> {
     let mut child = desktop_opener()
         .arg(uri)

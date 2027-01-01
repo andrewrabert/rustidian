@@ -1,8 +1,11 @@
 //! Native file dialogs and system file-manager actions.
+#[cfg(not(target_os = "android"))]
 use std::{
     io::Read,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
+};
+use std::{
+    path::{Path, PathBuf},
     sync::mpsc,
 };
 
@@ -27,7 +30,12 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "android")]
+pub fn reveal(_path: &Path) -> Result<(), String> {
+    Err("Opening the system file manager is not supported on Android yet.".into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 /// Select an item in its parent using the desktop file-manager interface.
 /// https://wiki.freedesktop.org/www/Specifications/file-manager-interface/
 pub fn reveal(path: &Path) -> Result<(), String> {
@@ -128,10 +136,20 @@ impl Drop for Picker {
 
 // Only a failure before a response warrants the legacy chooser. Cancellation and
 // response errors are final, so closing a portal dialog never opens another one.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 enum PortalResult {
     Unavailable,
     Finished(PickResult),
+}
+
+#[cfg(target_os = "android")]
+fn run_picker(
+    _kind: Kind,
+    _initial: Option<&Path>,
+    _title: &str,
+    _cancel: async_channel::Receiver<()>,
+) -> PickResult {
+    Err("The native file picker is not supported on Android yet.".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -163,7 +181,7 @@ fn run_picker(
     run_chooser(&mut command, &cancel)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn run_picker(
     kind: Kind,
     initial: Option<&Path>,
@@ -177,7 +195,7 @@ fn run_picker(
     choose_backend(result, || zenity(kind, initial, title, &cancel))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn choose_backend(portal: PortalResult, fallback: impl FnOnce() -> PickResult) -> PickResult {
     match portal {
         PortalResult::Unavailable => fallback(),
@@ -250,7 +268,7 @@ fn file_uri_to_path(uri: &str) -> Result<PathBuf, String> {
         .map_err(|_| "The file browser returned a non-local file URI.".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn zenity(
     kind: Kind,
     initial: Option<&Path>,
@@ -279,6 +297,7 @@ fn zenity(
     run_chooser(&mut command, cancel)
 }
 
+#[cfg(not(target_os = "android"))]
 fn run_chooser(command: &mut Command, cancel: &async_channel::Receiver<()>) -> PickResult {
     let mut child = command
         .stdout(Stdio::piped())

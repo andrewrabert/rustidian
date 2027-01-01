@@ -504,8 +504,14 @@ impl NotesApp {
     ) {
         theme::dialog_style(ui);
         ui.style_mut().spacing.slider_width = 120.0;
-        let width = (ctx.content_rect().width() - 48.0).clamp(360.0, 900.0);
-        let height = (ctx.content_rect().height() - 100.0).clamp(260.0, 672.0);
+        let (width, height) = if cfg!(target_os = "android") {
+            (ctx.content_rect().width(), ctx.content_rect().height())
+        } else {
+            (
+                (ctx.content_rect().width() - 48.0).clamp(360.0, 900.0),
+                (ctx.content_rect().height() - 100.0).clamp(260.0, 672.0),
+            )
+        };
         ui.set_width(width);
         let before = (
             self.dark,
@@ -530,7 +536,13 @@ impl NotesApp {
                 .inner_margin(crate::theme::space::margin(crate::theme::space::M, crate::theme::space::M))
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(if width < 600.0 { 152.0 } else { 188.0 });
+                        ui.set_width(if width < 480.0 {
+                            132.0
+                        } else if width < 600.0 {
+                            152.0
+                        } else {
+                            188.0
+                        });
                         ui.spacing_mut().item_spacing.y = crate::theme::space::XS;
                         ui.set_min_height(height - 24.0);
                         let input = ui

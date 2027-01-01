@@ -1,3 +1,7 @@
+[workspace]
+members = ["android"]
+default-members = ["."]
+
 [package]
 name = "rustidian"
 version = "0.1.17"
@@ -14,6 +18,7 @@ license = "MIT"
 default = ["desktop"]
 desktop = []
 sidebar-sdk = ["desktop"]
+android = ["eframe/android-native-activity"]
 
 [[example]]
 name = "word_count_panel"
@@ -46,7 +51,6 @@ ratex-svg = { version = "=0.1.16", default-features = false, features = ["embed-
 notify = "9.0"
 nucleo-matcher = "0.3"
 rustix = { version = "1.1", features = ["event", "fs", "pipe", "process"] }
-trash = "5.2"
 base64 = "0.23"
 percent-encoding = "2.3"
 async-channel = "2"
@@ -74,6 +78,13 @@ name = "vault_index"
 harness = false
 
 # A launch's activation token raises the running window (src/window.rs).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+trash = "5.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+jni = "0.22"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "file_chooser"] }
 futures-lite = "2"
