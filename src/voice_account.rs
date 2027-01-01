@@ -279,18 +279,21 @@ pub trait Secrets {
     fn delete(&self, id: &str) -> Result<(), String>;
 }
 
-/// The OS keyring (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows).
+/// The OS keyring (Secret Service or Secret portal on Linux, Keychain on macOS, Credential Manager on Windows).
 pub struct Keyring;
 
 impl Keyring {
-    fn entry(id: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYRING_SERVICE, id).map_err(keyring_error)
+    fn entry(id: &str) -> Result<keyring::AutoEntry, String> {
+        keyring::AutoEntry::new(KEYRING_SERVICE, id).map_err(keyring_error)
     }
 }
 
 fn keyring_error(error: keyring::Error) -> String {
     match error {
-        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => {
+        keyring::Error::NoStorageAccess(_)
+        | keyring::Error::PlatformFailure(_)
+        | keyring::Error::NoDefaultStore
+        | keyring::Error::NotSupportedByStore(_) => {
             "The system keyring is locked or unavailable. Unlock it and try again.".into()
         }
         _ => "The system keyring refused access. Unlock it and try again.".into(),
